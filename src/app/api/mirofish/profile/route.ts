@@ -1,3 +1,4 @@
+import { createLegacyRagRouteResponse } from '@/lib/security/legacy-route-policy';
 /**
  * MiroFish 人设生成 API
  *
@@ -25,6 +26,8 @@ import type {
 } from '@/lib/mirofish/types';
 
 export async function POST(request: NextRequest) {
+  const unavailable = createLegacyRagRouteResponse();
+  if (unavailable) return unavailable;
   try {
     const body = await request.json();
     const modelOverride = validateHttpModelOverride(body.modelOverride) || undefined;

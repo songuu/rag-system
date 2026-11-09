@@ -34,6 +34,7 @@ import {
 } from './model-config';
 import { getEmbeddingProvider, getEmbeddingConfigSummary } from './embedding-config';
 import { SemanticCache } from './semantic-cache';
+import { createAgenticErrorDiagnostic } from './agentic-error-diagnostic';
 import {
   applyStatePatch,
   createRunnableStateNode,
@@ -1508,7 +1509,15 @@ export class AgenticRAGSystem {
 
     // 1. BFF 层语义缓存检查
     if (this.config.enableSemanticCache && !options.skipSemanticCache) {
-      const cacheResult = await this.semanticCache.get(question);
+      let cacheResult: Awaited<ReturnType<SemanticCache['get']>>;
+      try {
+        cacheResult = await this.semanticCache.get(question);
+      } catch (error) {
+        rethrowIfExecutionAborted(error, options.signal);
+        if (!(error instanceof Error) || error.name !== 'TimeoutError') throw error;
+        console.error('[Agentic RAG] cache read timed out', createAgenticErrorDiagnostic(error, 'semantic-cache-read'));
+        cacheResult = { hit: false };
+      }
       throwIfExecutionAborted(options.signal);
       if (cacheResult.hit) {
         trace('semantic_cache_hit', { query: question });
@@ -1560,6 +1569,7 @@ export class AgenticRAGSystem {
       executionSignal: options.signal,
     };
 
+    let failurePhase: 'workflow' | 'semantic-cache-write' = 'workflow';
     try {
       const result = await this.graph.invoke(initialState, {
         recursionLimit: 30,
@@ -1569,7 +1579,14 @@ export class AgenticRAGSystem {
 
       // 写入语义缓存
       if (this.config.enableSemanticCache && result.answer && !result.error) {
-        await this.semanticCache.set(question, result.answer, result.context);
+        failurePhase = 'semantic-cache-write';
+        try {
+          await this.semanticCache.set(question, result.answer, result.context);
+        } catch (error) {
+          rethrowIfExecutionAborted(error, options.signal);
+          if (!(error instanceof Error) || error.name !== 'TimeoutError') throw error;
+          console.error('[Agentic RAG] cache write timed out', createAgenticErrorDiagnostic(error, 'semantic-cache-write'));
+        }
         throwIfExecutionAborted(options.signal);
       }
 
@@ -1577,6 +1594,7 @@ export class AgenticRAGSystem {
       return toPublicAgentState(result);
     } catch (error) {
       rethrowIfExecutionAborted(error, options.signal);
+      console.error('[Agentic RAG] query failed', createAgenticErrorDiagnostic(error, failurePhase));
       trace('query_error', { code: 'AGENTIC_QUERY_FAILED' });
       return toPublicAgentState({
         ...initialState,

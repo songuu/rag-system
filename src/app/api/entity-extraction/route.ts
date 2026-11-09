@@ -1,3 +1,4 @@
+import { createLegacyRagRouteResponse } from '@/lib/security/legacy-route-policy';
 /**
  * 实体抽取 API
  * 
@@ -78,6 +79,8 @@ function resolveAllowedExtractionFile(filePath: string): string | null {
  * GET - 获取知识图谱或抽取状态
  */
 export async function GET(request: NextRequest) {
+  const unavailable = createLegacyRagRouteResponse();
+  if (unavailable) return unavailable;
   const { searchParams } = new URL(request.url);
   const action = searchParams.get('action') || 'graph';
 
@@ -166,6 +169,8 @@ export async function GET(request: NextRequest) {
  * POST - 执行实体抽取
  */
 export async function POST(request: NextRequest) {
+  const unavailable = createLegacyRagRouteResponse();
+  if (unavailable) return unavailable;
   if (extractionInProgress) {
     return NextResponse.json({
       success: false,
@@ -287,6 +292,8 @@ export async function POST(request: NextRequest) {
  * DELETE - 清除知识图谱缓存
  */
 export async function DELETE() {
+  const unavailable = createLegacyRagRouteResponse();
+  if (unavailable) return unavailable;
   cachedGraph = null;
   return NextResponse.json({
     success: true,

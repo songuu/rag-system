@@ -1,3 +1,4 @@
+import { createLegacyRagRouteResponse } from '@/lib/security/legacy-route-policy';
 import { NextRequest, NextResponse } from 'next/server';
 import { getMaicStore } from '@/lib/maic/course-store';
 import {
@@ -18,7 +19,9 @@ interface MessageBody {
 export async function POST(
   req: NextRequest,
   { params }: { params: Promise<{ courseId: string }> }
-): Promise<NextResponse> {
+): Promise<Response> {
+  const unavailable = createLegacyRagRouteResponse();
+  if (unavailable) return unavailable;
   const { courseId } = await params;
   const store = getMaicStore();
   const course = await store.getCourse(courseId);

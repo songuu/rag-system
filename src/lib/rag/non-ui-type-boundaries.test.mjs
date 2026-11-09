@@ -76,6 +76,7 @@ for (const [name, fields] of [
 
 function milvusFixture(storageBackend = 'milvus') {
   const calls = { connect: 0, initialize: 0, queries: [], inserted: [], searches: [], clears: 0 };
+  const guardEnv = { RAG_UNIFIED_PUBLICATION_MODE: 'off' };
   const metadata = { source: 'offline', nested: { level: 1 }, tags: ['sample'] };
   const client = {
     async connect() { calls.connect++; }, async initializeCollection() { calls.initialize++; },
@@ -90,6 +91,9 @@ function milvusFixture(storageBackend = 'milvus') {
     '@langchain/core/output_parsers': { StringOutputParser: class {} },
     './milvus-client': { getMilvusInstance: () => client },
     './observability': { ObservabilityEngine: class {} },
+    './security/unified-publication-write-guard': load('../security/unified-publication-write-guard.ts', {}, {
+      process: { env: guardEnv },
+    }),
     uuid: { v4: () => `offline-${++ids}` },
     './model-config': { getModelFactory: () => ({ getEnvConfig: () => ({
       OLLAMA_BASE_URL: 'http://offline.invalid', OPENAI_LLM_MODEL: 'offline-llm',
@@ -97,7 +101,7 @@ function milvusFixture(storageBackend = 'milvus') {
     createLLM: () => ({}), createEmbedding: () => ({ async embedQuery(text) { calls.queries.push(text); return [0.1, 0.2]; } }) },
     './embedding-config': { getEmbeddingConfigSummary: () => ({ model: 'offline-embedding' }), getEmbeddingProvider: () => 'offline' },
   });
-  return { system: new MilvusRAGSystem({ storageBackend }), calls, metadata };
+  return { system: new MilvusRAGSystem({ storageBackend }), calls, metadata, guardEnv };
 }
 test('Milvus RAG preserves metadata and forwards original search arguments to the offline adapter', async () => {
   const { system, calls, metadata } = milvusFixture();
@@ -118,6 +122,21 @@ test('Milvus RAG memory mode does not dispatch to the Milvus adapter', async () 
   assert.deepEqual(plain(await system.search('query')), []);
   await system.clear();
   assert.equal(calls.connect, 0); assert.equal(calls.searches.length, 0); assert.equal(calls.clears, 0);
+});
+
+test('Milvus RAG refuses legacy mutations after publication mode changes without embedding or adapter writes', async () => {
+  const { system, calls, guardEnv } = milvusFixture();
+  await system.initialize();
+  for (const mode of ['active', 'invalid']) {
+    guardEnv.RAG_UNIFIED_PUBLICATION_MODE = mode;
+    for (const mutate of [() => system.addDocuments([{ content: 'private' }]), () => system.clear()]) {
+      await assert.rejects(mutate(), error => error.code === 'PUBLICATION_LEGACY_WRITE_UNAVAILABLE' && error.status === 503);
+    }
+  }
+  assert.equal(calls.connect, 1);
+  assert.equal(calls.queries.length, 0);
+  assert.equal(calls.inserted.length, 0);
+  assert.equal(calls.clears, 0);
 });
 
 function reasoningFixture() {
@@ -170,13 +189,17 @@ test('reasoning persistence keeps message update behavior in an owned in-memory 
 
 function expansionFixture() {
   const calls = []; const config = { maxSuggestions: 3 };
+  const guardEnv = { NODE_ENV: 'test', RAG_ACCESS_MODE: 'local-dev' };
   const engine = { updateConfig(value) { Object.assign(config, value); }, getConfig: () => ({ ...config }),
     async expand(...args) { calls.push(args); return { suggestions: [], anchor: {}, processingTime: 1, timings: {} }; } };
   const route = load('../../app/api/conversation-expansion/route.ts', {
     'next/server': { NextResponse: { json: (value, options) => Response.json(value, options) } },
     '@/lib/conversation-expansion': { createExpansionEngine: () => engine },
+    '@/lib/security/legacy-route-policy': load('../security/legacy-route-policy.ts', {}, {
+      process: { env: guardEnv },
+    }),
   });
-  return { ...route, calls, engine };
+  return { ...route, calls, engine, guardEnv };
 }
 const post = (fixture, body) => fixture.POST(new Request('http://offline.invalid', {
   method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
@@ -207,4 +230,18 @@ test('conversation expansion preserves error handling for a failed offline engin
   const f = expansionFixture();
   f.engine.expand = async () => { throw new Error('synthetic unavailable'); };
   assert.equal((await post(f, { userQuery: 'query', aiResponse: 'answer' })).status, 500);
+});
+
+test('conversation expansion fails closed before reading input after deployment mode changes', async () => {
+  const f = expansionFixture();
+  for (const env of [
+    { NODE_ENV: 'production', RAG_ACCESS_MODE: 'local-dev' },
+    { NODE_ENV: 'test', RAG_ACCESS_MODE: 'single-tenant-token' },
+  ]) {
+    Object.assign(f.guardEnv, env);
+    assert.equal((await f.GET()).status, 410);
+    assert.equal((await f.POST({ json() { assert.fail('Blocked request body must not be read'); } })).status, 410);
+  }
+  assert.equal(f.calls.length, 0);
+  assert.deepEqual(plain(f.engine.getConfig()), { maxSuggestions: 3 });
 });

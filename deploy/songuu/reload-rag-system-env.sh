@@ -59,7 +59,16 @@ wait_for_readiness() {
   return 1
 }
 
+validate_gateway_access() {
+  if [[ ! -x "$NGINX_TOKEN_REFRESH" || ! -r "$NGINX_PATCH" ]]; then
+    echo "RAG gateway access checker is missing or not executable" >&2
+    return 1
+  fi
+  RAG_ENV_FILE="$ENV_FILE" "$NGINX_TOKEN_REFRESH" "$NGINX_PATCH" --check-access >/dev/null
+}
+
 reload_rag_process() {
+  validate_gateway_access || return 1
   if [[ ! -x "$PM2_MANAGER" ]]; then
     echo "RAG PM2 runtime manager is missing or not executable: $PM2_MANAGER" >&2
     return 1
@@ -68,6 +77,7 @@ reload_rag_process() {
 }
 
 restart_rag_process() {
+  validate_gateway_access || return 1
   if [[ ! -x "$PM2_MANAGER" ]]; then
     echo "RAG PM2 runtime manager is missing or not executable: $PM2_MANAGER" >&2
     return 1
@@ -267,6 +277,13 @@ candidate_hash="$(sha256sum "$ENV_FILE" | cut -d' ' -f1)"
 if [[ -r "$APPLIED_HASH_FILE" && "$(cat "$APPLIED_HASH_FILE")" = "$candidate_hash" ]]; then
   echo "rag-system environment content is unchanged; ignoring watcher event"
   exit 0
+fi
+
+# A role-only edit can elevate every public visitor without changing the token.
+# Check literal candidate policy before sourcing it or starting replacement workers.
+if ! validate_gateway_access; then
+  rollback "gateway access policy validation failed"
+  exit 1
 fi
 
 if ! validate_environment; then

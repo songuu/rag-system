@@ -24,12 +24,13 @@ registerHooks({
   },
 });
 
+const { NextRequest } = await import('next/server');
 const { GET } = await import('./route.ts');
 const { getModelFactory } = await import('@/lib/model-config');
 const { reloadEmbeddingConfig } = await import('@/lib/embedding-config');
 
 test('GET exposes model roles and request budgets inside the llm contract', async () => {
-  const response = await GET();
+  const response = await GET(new NextRequest('http://localhost/api/model-config'));
   const body = await response.json();
 
   assert.equal(response.status, 200);
@@ -64,7 +65,7 @@ test('GET reports each missing Embedding setting only once in the overall summar
     getModelFactory().reloadConfig();
     reloadEmbeddingConfig();
 
-    const response = await GET();
+    const response = await GET(new NextRequest('http://localhost/api/model-config'));
     const body = await response.json();
     const errors = body.validation.overall.errors;
 
@@ -113,7 +114,7 @@ test('GET reports active provider models that are absent from configured request
     getModelFactory().reloadConfig();
     reloadEmbeddingConfig();
 
-    const response = await GET();
+    const response = await GET(new NextRequest('http://localhost/api/model-config'));
     const body = await response.json();
     const errors = body.validation.overall.errors;
 

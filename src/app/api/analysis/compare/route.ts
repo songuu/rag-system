@@ -1,3 +1,4 @@
+import { createLegacyRagRouteResponse } from '@/lib/security/legacy-route-policy';
 /**
  * 多模型对比 API
  * 
@@ -8,6 +9,8 @@ import { NextRequest, NextResponse } from 'next/server';
 import { getAnalysisMiddleware } from '@/lib/analysis-middleware';
 
 export async function POST(request: NextRequest) {
+  const unavailable = createLegacyRagRouteResponse();
+  if (unavailable) return unavailable;
   try {
     const body = await request.json();
     const { text, modelNames } = body;

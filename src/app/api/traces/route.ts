@@ -7,7 +7,7 @@ import { redactErrorForLog } from '@/lib/security/error-redaction';
 export async function GET(request: NextRequest) {
   try {
     await resolveRagSecurityContext(request, {
-      capability: 'query',
+      capability: 'manage-runtime',
       requestedCorpusId: request.nextUrl.searchParams.get('corpusId') || undefined,
     });
     const observabilityData = await listTracesFromPersistence();

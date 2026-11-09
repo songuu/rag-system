@@ -1,3 +1,4 @@
+import { createLegacyRagRouteResponse } from '@/lib/security/legacy-route-policy';
 import { NextResponse } from 'next/server';
 import { 
   createExpansionEngine, 
@@ -20,6 +21,8 @@ function getEngine(config?: Partial<ExpansionConfig>): ConversationExpansionEngi
  * POST - 生成推荐问题
  */
 export async function POST(request: Request) {
+  const unavailable = createLegacyRagRouteResponse();
+  if (unavailable) return unavailable;
   try {
     const body = await request.json();
     const {
@@ -120,6 +123,8 @@ export async function POST(request: Request) {
  * GET - 获取配置
  */
 export async function GET() {
+  const unavailable = createLegacyRagRouteResponse();
+  if (unavailable) return unavailable;
   try {
     const currentEngine = getEngine();
     return NextResponse.json({

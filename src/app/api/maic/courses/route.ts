@@ -1,9 +1,12 @@
+import { createLegacyRagRouteResponse } from '@/lib/security/legacy-route-policy';
 import { NextResponse } from 'next/server';
 import { getMaicStore } from '@/lib/maic/course-store';
 
 export const runtime = 'nodejs';
 
-export async function GET(): Promise<NextResponse> {
+export async function GET(): Promise<Response> {
+  const unavailable = createLegacyRagRouteResponse();
+  if (unavailable) return unavailable;
   const courses = (await getMaicStore().listCourses())
     .map(c => ({
       course_id: c.course_id,

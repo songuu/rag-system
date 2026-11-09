@@ -10,7 +10,7 @@ export async function GET(
 ) {
   try {
     await resolveRagSecurityContext(request, {
-      capability: 'query',
+      capability: 'manage-runtime',
       requestedCorpusId: request.nextUrl.searchParams.get('corpusId') || undefined,
     });
     const { traceId } = await params;

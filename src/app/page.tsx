@@ -427,6 +427,28 @@ export default function HomePage() {
     let inFlight = false;
     let wasHidden = document.visibilityState !== 'visible';
     let refreshTimer: number | undefined;
+    let retryCount = 0;
+    class WarmupResponseError extends Error {
+      constructor(message: string, public retryable: boolean) { super(message); }
+    }
+    const readWarmupResponse = async (response: Response) => {
+      let data;
+      try {
+        data = await response.json();
+      } catch {
+        throw new WarmupResponseError(
+          `模型服务返回了无法识别的响应（HTTP ${response.status}），请检查服务状态或稍后重试。`,
+          response.ok || response.status === 429 || response.status >= 500,
+        );
+      }
+      if (!response.ok || !data?.success) {
+        throw new WarmupResponseError(
+          typeof data?.error === 'string' ? data.error : `模型预加载请求失败（HTTP ${response.status}）。`,
+          response.status === 429 || response.status >= 500,
+        );
+      }
+      return data;
+    };
     const clearRefreshTimer = () => {
       if (refreshTimer !== undefined) window.clearTimeout(refreshTimer);
       refreshTimer = undefined;
@@ -443,8 +465,7 @@ export default function HomePage() {
           body: JSON.stringify({ llmModel: model, embeddingModel }),
           signal: AbortSignal.any([controller.signal, AbortSignal.timeout(15_000)]),
         });
-        let data = await response.json();
-        if (!response.ok || !data.success) throw new Error(data.error || '模型预加载未完成。');
+        let data = await readWarmupResponse(response);
         const pollingDeadline = Date.now() + 620_000;
         while (data.readiness?.phase === 'loading' && !controller.signal.aborted && Date.now() < pollingDeadline) {
           await new Promise<void>(resolve => {
@@ -456,18 +477,29 @@ export default function HomePage() {
           const status = await fetch(`/rag-api/model-warmup?model=${encodeURIComponent(model)}&embeddingModel=${encodeURIComponent(embeddingModel)}`, {
             signal: AbortSignal.any([controller.signal, AbortSignal.timeout(10_000)]), cache: 'no-store',
           });
-          data = await status.json();
-          if (!status.ok || !data.success) throw new Error(data.error || '读取模型加载状态失败。');
+          data = await readWarmupResponse(status);
         }
         if (data.readiness?.phase !== 'ready' || data.readiness.model !== model) {
           throw new Error(data.readiness?.detail || '模型预加载未完成，请重试加载。');
         }
         if (controller.signal.aborted) return;
         ready = true;
+        retryCount = 0;
         setModelReadinessResult({ key: modelWarmupKey, value: { model, phase: 'ready' } });
       } catch (error) {
-        if (!controller.signal.aborted) setModelReadinessResult({ key: modelWarmupKey, value: { model, phase: 'failed',
-          detail: error instanceof Error ? error.message : '模型预加载失败，请检查本地服务。' } });
+        if (!controller.signal.aborted) {
+          const errorName = typeof error === 'object' && error !== null && 'name' in error ? error.name : undefined;
+          const retryable = error instanceof WarmupResponseError ? error.retryable
+            : errorName === 'TypeError' || errorName === 'TimeoutError';
+          const detail = error instanceof WarmupResponseError ? error.message
+            : retryable ? '无法连接模型服务或请求超时，请检查服务状态。'
+              : error instanceof Error ? error.message : '模型预加载失败，请检查本地服务。';
+          setModelReadinessResult({ key: modelWarmupKey, value: { model, phase: 'failed', detail } });
+          if (retryable && retryCount < 3 && document.visibilityState === 'visible') {
+            const delay = 5000 * 2 ** retryCount++;
+            refreshTimer = window.setTimeout(() => { void refresh(); }, delay);
+          }
+        }
       } finally {
         inFlight = false;
         if (ready && !controller.signal.aborted && document.visibilityState === 'visible') {
@@ -483,6 +515,7 @@ export default function HomePage() {
       }
       if (!wasHidden) return;
       wasHidden = false;
+      retryCount = 0;
       void refresh();
     };
     document.addEventListener('visibilitychange', refreshOnReturn);

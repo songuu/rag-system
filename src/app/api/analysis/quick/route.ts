@@ -1,3 +1,4 @@
+import { createLegacyRagRouteResponse } from '@/lib/security/legacy-route-policy';
 /**
  * 快速分析 API
  * 
@@ -8,6 +9,8 @@ import { NextRequest, NextResponse } from 'next/server';
 import { getAnalysisMiddleware } from '@/lib/analysis-middleware';
 
 export async function POST(request: NextRequest) {
+  const unavailable = createLegacyRagRouteResponse();
+  if (unavailable) return unavailable;
   try {
     const body = await request.json();
     const { text, primaryModel = 'Xenova/bert-base-multilingual-cased' } = body;

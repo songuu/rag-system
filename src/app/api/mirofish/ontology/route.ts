@@ -1,3 +1,4 @@
+import { createLegacyRagRouteResponse } from '@/lib/security/legacy-route-policy';
 /**
  * MiroFish 本体生成 API
  *
@@ -18,6 +19,8 @@ import {
 import type { OntologyGenerateRequest } from '@/lib/mirofish/types';
 
 export async function POST(request: NextRequest) {
+  const unavailable = createLegacyRagRouteResponse();
+  if (unavailable) return unavailable;
   try {
     const body: OntologyGenerateRequest & { modelOverride?: unknown } = await request.json();
 

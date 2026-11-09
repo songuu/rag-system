@@ -257,7 +257,8 @@ test('native Node assertion TAP delivers the canonical closed first-response mes
   const source = `import test from 'node:test';import assert from 'node:assert/strict';import {formatDurableFirstPostDiagnostic as format} from ${JSON.stringify(helper)};test('native synthetic first-response failure',()=>assert.equal(503,200,format({status:503,body:{code:'DURABLE_WORKFLOW_PAUSED'},milvusSignals:{connect:1,search:1},modelSignals:{embed:1,generate:0},scopedAgentCalls:1})));`;
   const env = {};
   for (const key of ['SystemRoot', 'WINDIR', 'PATH', 'TEMP', 'TMP']) if (process.env[key] !== undefined) env[key] = process.env[key];
-  const result = spawnSync(process.execPath, ['--input-type=module', '-e', source], {
+  // Reporter defaults differ across Node versions; the failure parser consumes TAP.
+  const result = spawnSync(process.execPath, ['--test-reporter=tap', '--input-type=module', '-e', source], {
     env, encoding: 'utf8', windowsHide: true, timeout: 5000, maxBuffer: 1024 * 1024,
   });
   assert.equal(result.status, 1); assert.equal(Boolean(result.error), false);

@@ -1,3 +1,4 @@
+import { createLegacyRagRouteResponse } from '@/lib/security/legacy-route-policy';
 import { NextRequest, NextResponse } from 'next/server';
 import { createSseResponse } from '@/lib/maic/sse-utils';
 import {
@@ -12,7 +13,9 @@ export const runtime = 'nodejs';
 export async function POST(
   _req: NextRequest,
   { params }: { params: Promise<{ courseId: string }> }
-): Promise<NextResponse> {
+): Promise<Response> {
+  const unavailable = createLegacyRagRouteResponse();
+  if (unavailable) return unavailable;
   const { courseId } = await params;
   const course = await getMaicStore().getCourse(courseId);
   if (!course) {
@@ -36,6 +39,8 @@ export async function GET(
   _req: NextRequest,
   { params }: { params: Promise<{ courseId: string }> }
 ): Promise<Response> {
+  const unavailable = createLegacyRagRouteResponse();
+  if (unavailable) return unavailable;
   const { courseId } = await params;
 
   return createSseResponse<PrepareEvent>(async emitter => {

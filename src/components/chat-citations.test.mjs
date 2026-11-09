@@ -90,9 +90,9 @@ async function withRenderer(run, fetchImpl = () => { throw new Error('Unexpected
 const button = number => `button[aria-label="查看引用 ${number}"]`;
 const retryButton = 'button[aria-label="重试此问题"]';
 function deferred() {
-  let resolve;
-  const promise = new Promise(yes => { resolve = yes; });
-  return { promise, resolve };
+  let resolve, reject;
+  const promise = new Promise((yes, no) => { resolve = yes; reject = no; });
+  return { promise, resolve, reject };
 }
 function response(body, status = 200) { return { ok: status >= 200 && status < 300, status, headers: new Headers({ 'content-type': 'application/json' }), json: async () => ({ contentTruncated: false, ...body }) }; }
 
@@ -308,7 +308,7 @@ function modelWarmupFixture() {
     } });
     if (url === '/rag-api/milvus?action=status') return response({ success: true, connected: true });
     if (url === '/rag-api/documents') return response({ success: true, summary: { chunkCount: 0, searchableChunkCount: 0, disabledChunkCount: 0 } });
-    if (url === '/rag-api/model-warmup') { const pending = deferred(); requests.push({ ...pending, signal: options.signal }); return pending.promise; }
+    if (url.startsWith('/rag-api/model-warmup')) { const pending = deferred(); requests.push({ ...pending, url, signal: options.signal }); return pending.promise; }
     throw new Error(`Unexpected warmup fixture request: ${url}`);
   };
   return { requests, snapshots, fetchImpl,
@@ -322,6 +322,119 @@ async function setWarmupVisibility(ui, state, notify = true) {
   if (notify) await act(async () => {
     ui.dom.window.document.dispatchEvent(new ui.dom.window.Event('visibilitychange'));
     ui.dom.window.dispatchEvent(new ui.dom.window.Event('focus'));
+  });
+}
+
+test('warmup retries temporary HTML responses and recovers without exposing the page', async () => {
+  const fixture = modelWarmupFixture();
+  const timers = new Map(); let id = 100000;
+  await withRenderer(async ui => {
+    const originalSet = ui.dom.window.setTimeout.bind(ui.dom.window);
+    const originalClear = ui.dom.window.clearTimeout.bind(ui.dom.window);
+    ui.dom.window.setTimeout = (callback, delay, ...args) => {
+      if (![2000, 5000, 10000, 20000].includes(delay)) return originalSet(callback, delay, ...args);
+      const key = id++; timers.set(key, { callback, delay }); return key;
+    };
+    ui.dom.window.clearTimeout = key => { if (!timers.delete(key)) originalClear(key); };
+    const runTimer = async delay => {
+      const entry = [...timers.entries()].find(([, timer]) => timer.delay === delay);
+      assert.ok(entry, `missing timer ${delay}`);
+      timers.delete(entry[0]); await act(async () => entry[1].callback());
+    };
+    await setWarmupVisibility(ui, 'visible', false);
+    await ui.render();
+    const html = { ok: false, status: 503, json: async () => { throw new SyntaxError('Unexpected token <, <!DOCTYPE secret'); } };
+    await act(async () => fixture.requests[0].resolve(html));
+    assert.match(fixture.snapshots.at(-1).detail, /503/);
+    assert.doesNotMatch(fixture.snapshots.at(-1).detail, /DOCTYPE|secret/);
+    await runTimer(5000);
+    await act(async () => fixture.requests[1].resolve(response({ success: true, readiness: { model: 'test-answer', phase: 'loading' } }, 202)));
+    await runTimer(2000);
+    assert.match(fixture.requests[2].url, /\?model=/);
+    await act(async () => fixture.requests[2].resolve(html));
+    assert.match(fixture.snapshots.at(-1).detail, /503/);
+    await runTimer(10000);
+    await act(async () => fixture.ready(3));
+    assert.equal(fixture.snapshots.at(-1).phase, 'ready');
+  }, fixture.fetchImpl, fixture.Component);
+});
+
+test('warmup does not retry permanent HTTP errors and cancels transient retries when hidden', async () => {
+  const fixture = modelWarmupFixture();
+  const timers = new Map(); let id = 100000;
+  await withRenderer(async ui => {
+    const originalSet = ui.dom.window.setTimeout.bind(ui.dom.window);
+    const originalClear = ui.dom.window.clearTimeout.bind(ui.dom.window);
+    ui.dom.window.setTimeout = (callback, delay, ...args) => {
+      if (delay !== 5000) return originalSet(callback, delay, ...args);
+      const key = id++; timers.set(key, callback); return key;
+    };
+    ui.dom.window.clearTimeout = key => { if (!timers.delete(key)) originalClear(key); };
+    await setWarmupVisibility(ui, 'visible', false);
+    await ui.render();
+    await act(async () => fixture.requests[0].resolve(response({ success: false, error: '权限不足' }, 401)));
+    assert.equal(fixture.snapshots.at(-1).detail, '权限不足');
+    assert.equal(timers.size, 0);
+    await ui.click('[aria-label="retry-warmup"]');
+    await act(async () => fixture.requests[1].resolve({ ok: false, status: 503, json: async () => { throw new SyntaxError('html'); } }));
+    assert.equal(timers.size, 1);
+    const stale = [...timers.values()][0];
+    await setWarmupVisibility(ui, 'hidden');
+    assert.equal(timers.size, 0);
+    await act(async () => stale());
+    assert.equal(fixture.requests.length, 2);
+  }, fixture.fetchImpl, fixture.Component);
+});
+
+test('warmup stops automatic retries after three transient failures', async () => {
+  const fixture = modelWarmupFixture();
+  const timers = new Map(); let id = 100000;
+  await withRenderer(async ui => {
+    const originalSet = ui.dom.window.setTimeout.bind(ui.dom.window);
+    const originalClear = ui.dom.window.clearTimeout.bind(ui.dom.window);
+    ui.dom.window.setTimeout = (callback, delay, ...args) => {
+      if (![5000, 10000, 20000].includes(delay)) return originalSet(callback, delay, ...args);
+      const key = id++; timers.set(key, { callback, delay }); return key;
+    };
+    ui.dom.window.clearTimeout = key => { if (!timers.delete(key)) originalClear(key); };
+    await setWarmupVisibility(ui, 'visible', false);
+    await ui.render();
+    for (let index = 0; index < 4; index++) {
+      await act(async () => fixture.requests[index].resolve(response({ success: false, error: '服务暂不可用' }, 503)));
+      if (index === 3) break;
+      const [key, timer] = [...timers.entries()][0];
+      assert.equal(timer.delay, 5000 * 2 ** index);
+      timers.delete(key);
+      await act(async () => timer.callback());
+    }
+    assert.equal(fixture.requests.length, 4);
+    assert.equal(timers.size, 0);
+    assert.equal(fixture.snapshots.at(-1).phase, 'failed');
+  }, fixture.fetchImpl, fixture.Component);
+});
+
+for (const failure of [new TypeError('network failure'), new DOMException('timed out', 'TimeoutError')]) {
+  test(`warmup retries a ${failure.name} and recovers`, async () => {
+    const fixture = modelWarmupFixture();
+    const timers = new Map(); let id = 100000;
+    await withRenderer(async ui => {
+      const originalSet = ui.dom.window.setTimeout.bind(ui.dom.window);
+      const originalClear = ui.dom.window.clearTimeout.bind(ui.dom.window);
+      ui.dom.window.setTimeout = (callback, delay, ...args) => {
+        if (delay !== 5000) return originalSet(callback, delay, ...args);
+        const key = id++; timers.set(key, callback); return key;
+      };
+      ui.dom.window.clearTimeout = key => { if (!timers.delete(key)) originalClear(key); };
+      await setWarmupVisibility(ui, 'visible', false);
+      await ui.render();
+      await act(async () => fixture.requests[0].reject(failure));
+      assert.match(fixture.snapshots.at(-1).detail, /无法连接模型服务或请求超时/);
+      const [key, callback] = [...timers.entries()][0];
+      timers.delete(key);
+      await act(async () => callback());
+      await act(async () => fixture.ready(1));
+      assert.equal(fixture.snapshots.at(-1).phase, 'ready');
+    }, fixture.fetchImpl, fixture.Component);
   });
 }
 

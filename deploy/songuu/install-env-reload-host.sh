@@ -22,6 +22,7 @@ readonly PATH_UNIT="/etc/systemd/system/rag-system-env-reload.path"
 readonly LAST_GOOD="$SHARED/.env.prod.last-known-good"
 readonly APPLIED_HASH="$SHARED/.env.prod.last-applied.sha256"
 readonly BACKUP_DIR="$SOURCE_DIR/install-backup"
+runtime_reload_started=0
 
 for asset in \
   run-rag-system.sh \
@@ -93,9 +94,18 @@ restore() {
   rm -f "$ENV_FILE" "$LEGACY_ENV"
   cp -a "$BACKUP_DIR/env.production.before" "$LEGACY_ENV"
   systemctl daemon-reload >/dev/null 2>&1 || true
-  PM2_HOME=/root/.pm2 pm2 delete rag-system >/dev/null 2>&1 || true
-  PM2_HOME=/root/.pm2 pm2 start "$RUNNER" --name rag-system --cwd "$ROOT/current" --interpreter bash >/dev/null 2>&1 || true
-  PM2_HOME=/root/.pm2 pm2 save >/dev/null 2>&1 || true
+  if [[ "$runtime_reload_started" = "1" ]]; then
+    PM2_HOME=/root/.pm2 pm2 delete rag-system >/dev/null 2>&1 || true
+    # Restored assets may predate read-only validation; use the staged checker.
+    if python3 "$SOURCE_DIR/patch-nginx.py" --check-access \
+      --config "${RAG_NGINX_CONFIG:-/etc/nginx/conf.d/default.conf}" \
+      --env-file "$LEGACY_ENV" >/dev/null; then
+      PM2_HOME=/root/.pm2 pm2 start "$RUNNER" --name rag-system --cwd "$ROOT/current" --interpreter bash >/dev/null 2>&1 || true
+      PM2_HOME=/root/.pm2 pm2 save >/dev/null 2>&1 || true
+    else
+      echo "Refusing to start restored RAG runtime with an unsafe gateway policy" >&2
+    fi
+  fi
   echo "environment watcher setup rolled back" >&2
   exit "$code"
 }
@@ -157,6 +167,8 @@ node --check "$BOOTSTRAP"
 node --check "$PM2_ECOSYSTEM"
 bash -n "$PM2_MANAGER"
 
+# Validate the candidate as declarative data before Bash evaluates its contents.
+RAG_ENV_FILE="$ENV_FILE" "$TOKEN_REFRESH" "$PATCHER" --check-access >/dev/null
 bash -c '
   set -euo pipefail
   set -a
@@ -169,6 +181,7 @@ bash -c '
 
 systemctl daemon-reload
 systemd-analyze verify "$SERVICE" "$PATH_UNIT"
+runtime_reload_started=1
 PM2_HOME=/root/.pm2 "$PM2_MANAGER" reload >/dev/null
 
 live=""

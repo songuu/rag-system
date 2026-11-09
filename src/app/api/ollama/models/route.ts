@@ -1,4 +1,5 @@
-import { NextResponse } from 'next/server';
+import { canRagRole, resolveRagSecurityContext } from '@/lib/security/request-context';
+import { runtimeJson, runtimeSecurityResponse } from '@/lib/security/runtime-response';
 import type { NextRequest } from 'next/server';
 import { normalizeInstalledOllamaModels } from '@/lib/ollama-model-list';
 import {
@@ -260,9 +261,12 @@ function generateConfiguredOllamaFallbackModels(config: ProviderConfig) {
 // GET: 获取模型列表（统一处理所有提供商）
 export async function GET(request: NextRequest) {
   try {
+    const context = await resolveRagSecurityContext(request);
     const fetchWithDeadline = createModelRequestTimeoutFetch(5_000);
     // 获取当前提供商配置
     const providerConfig = getProviderConfig();
+    const reasoningInfo = { provider: providerConfig.reasoning.provider, model: providerConfig.reasoning.model,
+      ...(canRagRole(context.role, 'manage-runtime') ? { baseUrl: providerConfig.reasoning.baseUrl } : {}) };
 
     // 生成远程模型信息
     const remoteModels = generateRemoteModelInfo(providerConfig);
@@ -331,7 +335,7 @@ export async function GET(request: NextRequest) {
 
     // 如果完全不使用 Ollama（所有提供商都是远程的）
     if (!providerConfig.needsOllamaModels) {
-      return NextResponse.json({
+      return runtimeJson({
         success: true,
         hasModels: true,
         reasoningModels,
@@ -349,7 +353,7 @@ export async function GET(request: NextRequest) {
         providerConfig: {
           llm: { provider: providerConfig.llm.provider, model: providerConfig.llm.model },
           embedding: { provider: providerConfig.embedding.provider, model: providerConfig.embedding.model, dimension: providerConfig.embedding.dimension },
-          reasoning: { provider: providerConfig.reasoning.provider, model: providerConfig.reasoning.model, baseUrl: providerConfig.reasoning.baseUrl },
+          reasoning: reasoningInfo,
         },
         recommended: null, // 远程提供商不需要推荐
         openMaicLatest: OPENMAIC_LATEST_MODEL_NOTES,
@@ -376,7 +380,7 @@ export async function GET(request: NextRequest) {
       llmModels = [...llmModels, ...fallbackModels.llmModels];
       embeddingModels = [...embeddingModels, ...fallbackModels.embeddingModels];
 
-      return NextResponse.json({
+      return runtimeJson({
         success: true,
         hasModels: true,
         offline: true,
@@ -391,7 +395,7 @@ export async function GET(request: NextRequest) {
         providerConfig: {
           llm: { provider: providerConfig.llm.provider, model: providerConfig.llm.model },
           embedding: { provider: providerConfig.embedding.provider, model: providerConfig.embedding.model, dimension: providerConfig.embedding.dimension },
-          reasoning: { provider: providerConfig.reasoning.provider, model: providerConfig.reasoning.model, baseUrl: providerConfig.reasoning.baseUrl },
+          reasoning: reasoningInfo,
         },
         openMaicLatest: OPENMAIC_LATEST_MODEL_NOTES,
         status: {
@@ -406,7 +410,7 @@ export async function GET(request: NextRequest) {
 
     // 如果没有任何模型
     if (reasoningModels.length === 0 && llmModels.length === 0 && embeddingModels.length === 0) {
-      return NextResponse.json({
+      return runtimeJson({
         success: true,
         hasModels: false,
         llmModels: [],
@@ -416,7 +420,7 @@ export async function GET(request: NextRequest) {
         providerConfig: {
           llm: { provider: providerConfig.llm.provider, model: providerConfig.llm.model },
           embedding: { provider: providerConfig.embedding.provider, model: providerConfig.embedding.model, dimension: providerConfig.embedding.dimension },
-          reasoning: { provider: providerConfig.reasoning.provider, model: providerConfig.reasoning.model, baseUrl: providerConfig.reasoning.baseUrl },
+          reasoning: reasoningInfo,
         },
         recommended: RECOMMENDED_MODELS,
         openMaicLatest: OPENMAIC_LATEST_MODEL_NOTES,
@@ -461,7 +465,7 @@ export async function GET(request: NextRequest) {
       warnings.push(`检测到 ${unknownModels.length} 个未分类的模型`);
     }
 
-    return NextResponse.json({
+    return runtimeJson({
       success: true,
       hasModels: true,
       reasoningModels,
@@ -479,7 +483,7 @@ export async function GET(request: NextRequest) {
       providerConfig: {
         llm: { provider: providerConfig.llm.provider, model: providerConfig.llm.model },
         embedding: { provider: providerConfig.embedding.provider, model: providerConfig.embedding.model, dimension: providerConfig.embedding.dimension },
-        reasoning: { provider: providerConfig.reasoning.provider, model: providerConfig.reasoning.model, baseUrl: providerConfig.reasoning.baseUrl },
+        reasoning: reasoningInfo,
       },
       recommended: recommendedStatus,
       openMaicLatest: OPENMAIC_LATEST_MODEL_NOTES,
@@ -497,8 +501,10 @@ export async function GET(request: NextRequest) {
     });
 
   } catch (error) {
+    const denied = runtimeSecurityResponse(error);
+    if (denied) return denied;
     console.error('Failed to fetch models:', error);
-    return NextResponse.json({
+    return runtimeJson({
       success: false,
       error: '获取模型列表失败',
       code: 'FETCH_ERROR',
@@ -510,6 +516,7 @@ export async function GET(request: NextRequest) {
 // POST: 模型操作（拉取、删除等）
 export async function POST(request: NextRequest) {
   try {
+    await resolveRagSecurityContext(request, { capability: 'manage-runtime' });
     const body = await request.json();
     const { action, modelName } = body;
 
@@ -525,7 +532,7 @@ export async function POST(request: NextRequest) {
         throw new Error('Failed to initiate model pull');
       }
 
-      return NextResponse.json({
+      return runtimeJson({
         success: true,
         message: `正在下载模型: ${modelName}`,
         note: '下载过程可能需要几分钟，请稍后刷新查看'
@@ -543,7 +550,7 @@ export async function POST(request: NextRequest) {
         throw new Error('Failed to delete model');
       }
 
-      return NextResponse.json({
+      return runtimeJson({
         success: true,
         message: `已删除模型: ${modelName}`
       });
@@ -557,21 +564,23 @@ export async function POST(request: NextRequest) {
         body: JSON.stringify({ name: modelName })
       });
 
-      return NextResponse.json({
+      return runtimeJson({
         success: response.ok,
         available: response.ok,
         modelName
       });
     }
 
-    return NextResponse.json({
+    return runtimeJson({
       success: false,
       error: 'Unknown action'
     }, { status: 400 });
 
   } catch (error) {
+    const denied = runtimeSecurityResponse(error);
+    if (denied) return denied;
     console.error('Model operation error:', error);
-    return NextResponse.json({
+    return runtimeJson({
       success: false,
       error: error instanceof Error ? error.message : 'Operation failed'
     }, { status: 500 });

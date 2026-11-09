@@ -1,10 +1,12 @@
 import { spawn, spawnSync } from "node:child_process";
 import { createConnection, createServer } from "node:net";
 import { existsSync } from "node:fs";
-import { copyFile, readFile, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { randomBytes } from 'node:crypto';
 import { prepareDevelopmentServer } from './development-readiness.mjs';
+import { collectDiagnosticRoutes, createDevelopmentDiagnostics } from './development-diagnostics.mjs';
 export { warmDevelopmentRoutes } from './development-readiness.mjs';
 
 const SCRIPT_PATH = fileURLToPath(import.meta.url);
@@ -31,15 +33,22 @@ function delay(milliseconds) {
 
 export function run(command, args, options = {}) {
   return new Promise((resolve, reject) => {
-    const { onStarted, ...spawnOptions } = options;
+    const { onStarted, diagnostics, ...spawnOptions } = options;
     const lifecycle = new AbortController();
     const child = spawn(command, args, {
       cwd: PROJECT_ROOT,
       env: process.env,
-      stdio: "inherit",
+      stdio: diagnostics ? ['inherit', 'pipe', 'pipe'] : 'inherit',
       windowsHide: true,
       ...spawnOptions,
     });
+    if (diagnostics) {
+      for (const name of ['stdout', 'stderr']) {
+        child[name].on('data', chunk => diagnostics.write(name, chunk));
+      }
+    }
+
+    let startError;
 
     child.once("error", (error) => {
       lifecycle.abort(error);
@@ -50,13 +59,17 @@ export function run(command, args, options = {}) {
     child.once('spawn', () => {
       if (onStarted) void Promise.resolve().then(() => onStarted(lifecycle.signal, { pid: child.pid })).catch(error => {
         if (lifecycle.signal.aborted) return;
+        startError = error;
         lifecycle.abort(error);
         child.kill();
-        reject(error);
       });
     });
     child.once("exit", (code, signal) => {
       lifecycle.abort(new Error(`命令已退出（${signal || code}），取消启动检测。`));
+    });
+    child.once('close', async (code, signal) => {
+      if (diagnostics) await diagnostics.close();
+      if (startError) { reject(startError); return; }
       if (code === 0) {
         resolve();
         return;
@@ -66,6 +79,16 @@ export function run(command, args, options = {}) {
       reject(new Error(`命令 ${command} ${args.join(" ")} 执行失败（${reason}）`));
     });
   });
+}
+
+export function developmentDiagnosticNodeOptions(existing = '', preload) {
+  // Next collapses repeated options when forking; never replace a user's hook.
+  const hasRequire = /(?:^|\s)(?:--require|-r)(?:=|\s)/.test(existing);
+  const hasImport = /(?:^|\s)--import(?:=|\s)/.test(existing);
+  if (hasRequire && hasImport) return null;
+  const option = hasRequire ? '--import' : '--require';
+  const argument = option === '--import' ? pathToFileURL(preload).href : preload.replaceAll('\\', '/');
+  return `${existing}${existing ? ' ' : ''}${option}=${JSON.stringify(argument)}`;
 }
 
 function runQuiet(command, args, options = {}) {
@@ -422,8 +445,19 @@ async function startNextDev() {
   const bundler = selectDevelopmentBundler(process.env.NEXT_DEV_BUNDLER);
   const port = await selectDevelopmentPort(process.env.PORT);
   log(`使用开发端口 ${port}，开发编译器 ${bundler}。`);
+  const diagnosticsPath = path.join(PROJECT_ROOT, '.next', 'dev', `rag-diagnostics-${process.pid}.log`);
+  try { await mkdir(path.dirname(diagnosticsPath), { recursive: true }); }
+  catch { log('无法创建开发诊断日志目录；开发服务仍会继续启动。'); }
+  const token = randomBytes(32).toString('hex');
+  const diagnostics = createDevelopmentDiagnostics({ file: diagnosticsPath, root: PROJECT_ROOT, routes: collectDiagnosticRoutes(PROJECT_ROOT), token,
+    forward: (name, chunk) => (name === 'stdout' ? process.stdout : process.stderr).write(chunk) });
+  const nodeOptions = developmentDiagnosticNodeOptions(process.env.NODE_OPTIONS, path.join(PROJECT_ROOT, 'scripts', 'development-diagnostics-preload.cjs'));
+  if (!nodeOptions) log('已有 Node 预加载选项占用 --require 和 --import；本次无法启用诊断采集，请查看原始终端。');
+  log(`开发诊断日志：${diagnosticsPath}（只记录脱敏错误位置和失败请求，最大 1 MiB）。`);
   await run(process.execPath, [nextCli, "dev", `--${bundler}`, "--port", String(port)], {
-    env: { ...localRuntimeEnv(), PORT: String(port) },
+    env: { ...localRuntimeEnv(), PORT: String(port), RAG_DEV_DIAGNOSTICS_PORT: String(port), RAG_DEV_DIAGNOSTICS_ROOT: PROJECT_ROOT, RAG_DEV_DIAGNOSTICS_TOKEN: token,
+      ...(nodeOptions ? { NODE_OPTIONS: nodeOptions } : {}) },
+    diagnostics,
     onStarted: async (signal, { pid }) => {
       log(`Next.js 启动进程 PID=${pid}；正在等待框架加载与端口监听。`);
       const basePath = (process.env.RAG_BASE_PATH || '').replace(/\/+$/, '');

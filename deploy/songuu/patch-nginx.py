@@ -12,7 +12,18 @@ import re
 import shutil
 import sys
 from pathlib import Path
-from typing import Tuple
+from typing import Optional, Tuple
+
+
+PUBLIC_API_POLICY = '''        # RAG public API method policy
+        set $rag_public_request "$request_method:$uri";
+        set $rag_public_allowed 0;
+        if ($rag_public_request ~ "^(?:GET|HEAD):/rag-api/.*$") { set $rag_public_allowed 1; }
+        if ($rag_public_request ~ "^POST:/rag-api/(?:ask|ask/citations/preview|model-selection|model-warmup|document-search|knowledge-graph/paths)$") { set $rag_public_allowed 1; }
+        if ($rag_public_allowed = 0) { return 403; }
+        if ($uri ~ "^/rag-api/(?:traces|reinitialize)(?:/|$)") { return 403; }
+        # End RAG public API method policy
+'''
 
 
 def find_block(text: str, start: str) -> Tuple[int, int, str]:
@@ -71,15 +82,103 @@ def count_location(text: str, modifier: str, route: str) -> int:
     return len(pattern.findall(text))
 
 
-def read_env_value(env_file: Path, name: str) -> str:
-    prefix = f"{name}="
-    for raw_line in env_file.read_text(encoding="utf-8").splitlines():
-        line = raw_line.strip()
-        if line.startswith(prefix):
-            value = line[len(prefix):].strip()
-            if value:
-                return value
-    raise RuntimeError(f"{name} is missing from {env_file}")
+def read_env_value(env_file: Path, name: str, required: bool = True) -> Optional[str]:
+    # The launcher sources this file in Bash. Accept only literal assignments,
+    # so shell statements cannot override the role after this preflight check.
+    source = env_file.read_bytes().decode('utf-8').replace('\r\n', '\n')
+    if any((ord(char) < 32 and char not in '\t\n') or char in '\x7f\x85\u2028\u2029' for char in source):
+        raise RuntimeError('RAG gateway environment contains unsupported control or line separator characters.')
+    lines = source.split('\n')
+    key_pattern = re.compile(r'^(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=')
+    keys = set()
+    for raw_line in lines:
+        match = key_pattern.match(raw_line.strip(' \t'))
+        if match:
+            key = match.group(1)
+            if key in keys:
+                raise RuntimeError(f"{key} has duplicate assignments")
+            keys.add(key)
+    literal = r"""(?:'[^']*'|"[^"$\x60\\]*"|[A-Za-z0-9_./:@%+?,=~!-]*)"""
+    statement = re.compile(
+        r'^(?:export[ \t]+)?([A-Za-z_][A-Za-z0-9_]*)=(' + literal
+        + r')(?:[ \t]+#[^\r\n]*)?[ \t]*$'
+    )
+    values = {}
+    for number, raw_line in enumerate(lines, 1):
+        line = raw_line.strip(' \t')
+        if not line or line.startswith('#'):
+            continue
+        match = statement.fullmatch(line)
+        if not match:
+            raise RuntimeError(
+                f"RAG gateway requires declarative literal env assignments; unsupported statement at line {number}."
+            )
+        value = match.group(2)
+        if value.startswith(("'", '"')):
+            value = value[1:-1]
+        values[match.group(1)] = value
+    if values.get(name):
+        return values[name]
+    if required:
+        raise RuntimeError(f"{name} is missing from {env_file}")
+    return None
+
+
+def require_public_viewer(role: Optional[str]) -> None:
+    if role is None or role.lower() != 'viewer':
+        raise RuntimeError('Public RAG access requires explicit RAG_SINGLE_TENANT_ROLE=viewer; no configuration was changed.')
+
+
+def authenticated_api_guard(block: str) -> bool:
+    """Only a direct active login guard can protect a privileged injected token."""
+    body = block[block.index('{') + 1:block.rindex('}')]
+    code = []
+    quote = None
+    escaped = False
+    comment = False
+    for char in body:
+        if comment:
+            comment = char != '\n'
+            code.append('\n' if char == '\n' else ' ')
+        elif escaped:
+            escaped = False
+            code.append(' ')
+        elif char == '\\':
+            escaped = True
+            code.append(' ')
+        elif quote:
+            if char == quote:
+                quote = None
+            code.append(' ')
+        elif char in ('"', "'"):
+            quote = char
+            code.append(' ')
+        elif char == '#':
+            comment = True
+            code.append(' ')
+        else:
+            code.append(char)
+    active = ''.join(code)
+    if '$dm_authed' not in active:
+        return False
+    guards = list(re.finditer(r'(?m)^[ \t]*if\s*\(\$dm_authed\s*=\s*0\)\s*\{\s*return\s+401;\s*\}', active))
+    if len(guards) != 1 or active.count('$dm_authed') != 1:
+        raise RuntimeError('Ambiguous or unrecognized RAG session guard; refusing token refresh.')
+    prefix = active[:guards[0].start()]
+    if prefix.count('{') != prefix.count('}'):
+        raise RuntimeError('RAG session guard must be a direct location guard.')
+    return True
+
+
+def harden_public_api(text: str) -> str:
+    begin, end, block = find_block(text, '    location ^~ /rag-api/ {')
+    if '# RAG public API method policy' in block:
+        if block.count(PUBLIC_API_POLICY) != 1:
+            raise RuntimeError('Unrecognized RAG public API method policy.')
+        return text
+    opening = block.index('{') + 1
+    updated = block[:opening] + '\n' + PUBLIC_API_POLICY + block[opening:].lstrip('\n')
+    return text[:begin] + updated + text[end:]
 
 
 def expected_locations(text: str):
@@ -90,6 +189,19 @@ def expected_locations(text: str):
         "liveness": count_location(text, "=", "/rag-api/health/live"),
         "api": count_location(text, "^~", "/rag-api/"),
     }
+
+
+def check_api_access(text: str, role: Optional[str]) -> str:
+    locations = expected_locations(text)
+    if all(count == 0 for count in locations.values()):
+        return 'absent'
+    if any(count != 1 for count in locations.values()):
+        raise RuntimeError('RAG nginx locations are incomplete or ambiguous.')
+    _, _, block = find_block(text, '    location ^~ /rag-api/ {')
+    if authenticated_api_guard(block):
+        return 'protected'
+    require_public_viewer(role)
+    return 'public'
 
 
 def write_with_backup(config: Path, original: str, text: str) -> Path:
@@ -106,7 +218,7 @@ def write_with_backup(config: Path, original: str, text: str) -> Path:
     return backup
 
 
-def refresh_api_token(config: Path, original: str, token: str) -> Path:
+def refresh_api_token(config: Path, original: str, token: str, role: Optional[str]) -> Path:
     locations = expected_locations(original)
     if any(count != 1 for count in locations.values()):
         found = ", ".join(
@@ -119,6 +231,9 @@ def refresh_api_token(config: Path, original: str, token: str) -> Path:
         )
 
     begin, end, api_block = find_block(original, "    location ^~ /rag-api/ {")
+    authenticated = authenticated_api_guard(api_block)
+    if not authenticated:
+        require_public_viewer(role)
     header = re.compile(
         r'^(?P<indent>[ \t]*)proxy_set_header[ \t]+Authorization[ \t]+'
         r'"Bearer [^"]*";[ \t]*$',
@@ -130,7 +245,10 @@ def refresh_api_token(config: Path, original: str, token: str) -> Path:
         )
     replacement = r'\g<indent>proxy_set_header Authorization "Bearer {}";'.format(token)
     updated_block = header.sub(replacement, api_block)
-    return write_with_backup(config, original, original[:begin] + updated_block + original[end:])
+    updated = original[:begin] + updated_block + original[end:]
+    if not authenticated:
+        updated = harden_public_api(updated)
+    return write_with_backup(config, original, updated)
 
 
 
@@ -161,7 +279,7 @@ def enable_public_access(config: Path, original: str) -> Path:
         if "$dm_authed" in updated:
             raise RuntimeError("unrecognized shared login rule in {}".format(header))
         text = text[:begin] + updated + text[end:]
-    return write_with_backup(config, original, text)
+    return write_with_backup(config, original, harden_public_api(text))
 
 
 def main() -> int:
@@ -180,22 +298,31 @@ def main() -> int:
         action="store_true",
         help="remove only known RAG shared login rules from existing locations",
     )
+    modes.add_argument(
+        '--check-access', action='store_true',
+        help='validate the candidate environment against the gateway without writing or reloading',
+    )
     args = parser.parse_args()
 
     config = Path(args.config)
     env_file = Path(args.env_file)
     token = read_env_value(env_file, "RAG_SINGLE_TENANT_TOKEN")
-    if not re.fullmatch(r"[A-Za-z0-9._~+/-]{24,256}", token):
+    if token is None or not re.fullmatch(r"[A-Za-z0-9._~+/-]{24,256}", token):
         raise RuntimeError("RAG_SINGLE_TENANT_TOKEN has an unsafe nginx header format")
 
     original = config.read_text(encoding="utf-8")
+    role = read_env_value(env_file, 'RAG_SINGLE_TENANT_ROLE', required=False)
+    if args.check_access:
+        print('access-policy=' + check_api_access(original, role))
+        return 0
     if args.refresh_token:
-        backup = refresh_api_token(config, original, token)
+        backup = refresh_api_token(config, original, token, role)
         print(f"refreshed={config}")
         print(f"backup={backup}")
         return 0
 
     if args.public_access:
+        require_public_viewer(role)
         backup = enable_public_access(config, original)
         print(f"public-access={config}")
         print(f"backup={backup}")
@@ -213,6 +340,7 @@ def main() -> int:
         )
 
     root_begin, _, _ = find_block(original, "    location = / {")
+    require_public_viewer(role)
     rag_locations = f'''    location = /rag-system {{
         proxy_pass http://{args.upstream};
         proxy_http_version 1.1;
@@ -268,7 +396,7 @@ def main() -> int:
     }}
 
 '''
-    text = original[:root_begin] + rag_locations + original[root_begin:]
+    text = harden_public_api(original[:root_begin] + rag_locations + original[root_begin:])
 
     backup = write_with_backup(config, original, text)
     print(f"patched={config}")

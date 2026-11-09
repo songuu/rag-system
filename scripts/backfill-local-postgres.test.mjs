@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -642,7 +642,9 @@ function receiptFor(plan) {
 async function withTemporaryDirectory(callback) {
   const directory = await mkdtemp(path.join(tmpdir(), 'rag-local-backfill-test-'));
   try {
-    return await callback(directory);
+    // Windows TEMP may use an 8.3 alias; legitimate fixtures need canonical roots.
+    // Keep explicit junction fixtures unresolved so the production guard rejects them.
+    return await callback(await realpath(directory));
   } finally {
     await rm(directory, { recursive: true, force: true });
   }

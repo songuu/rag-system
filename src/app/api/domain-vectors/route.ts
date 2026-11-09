@@ -1,3 +1,4 @@
+import { createLegacyRagRouteResponse } from '@/lib/security/legacy-route-policy';
 import { NextRequest, NextResponse } from 'next/server';
 import * as fs from 'fs';
 import * as path from 'path';
@@ -272,6 +273,8 @@ function calculateCentroid(embeddings: number[][]): number[] {
 
 // GET: 获取领域配置和已保存的质心
 export async function GET(request: NextRequest) {
+  const unavailable = createLegacyRagRouteResponse();
+  if (unavailable) return unavailable;
   const searchParams = request.nextUrl.searchParams;
   const action = searchParams.get('action');
   
@@ -341,6 +344,8 @@ export async function GET(request: NextRequest) {
 
 // POST: 处理各种操作
 export async function POST(request: NextRequest) {
+  const unavailable = createLegacyRagRouteResponse();
+  if (unavailable) return unavailable;
   try {
     const body: unknown = await request.json();
     if (!isRecord(body)) {

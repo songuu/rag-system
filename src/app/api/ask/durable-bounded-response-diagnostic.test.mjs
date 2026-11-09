@@ -74,7 +74,7 @@ test('bounded first POST diagnostic survives a real native assertion TAP failure
   // this child must emit genuine standalone TAP, as the existing runner test does.
   const env = {};
   for (const key of ['SystemRoot', 'WINDIR', 'PATH', 'TEMP', 'TMP']) if (process.env[key] !== undefined) env[key] = process.env[key];
-  const result = spawnSync(process.execPath, ['--input-type=module', '-e', script], {
+  const result = spawnSync(process.execPath, ['--test-reporter=tap', '--input-type=module', '-e', script], {
     env, encoding: 'utf8', windowsHide: true, timeout: 5000, maxBuffer: 1024 * 1024,
   });
   assert.equal(result.error, undefined); assert.equal(result.status, 1);

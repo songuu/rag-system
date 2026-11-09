@@ -1,3 +1,4 @@
+import { createLegacyRagRouteResponse } from '@/lib/security/legacy-route-policy';
 /**
  * 中转分析层 API
  * 
@@ -14,6 +15,8 @@ import { getAnalysisMiddleware } from '@/lib/analysis-middleware';
  * 执行完整的分词分析流程
  */
 export async function POST(request: NextRequest) {
+  const unavailable = createLegacyRagRouteResponse();
+  if (unavailable) return unavailable;
   try {
     const body = await request.json();
     const { 
@@ -140,6 +143,8 @@ export async function POST(request: NextRequest) {
  * 获取支持的模型列表
  */
 export async function GET() {
+  const unavailable = createLegacyRagRouteResponse();
+  if (unavailable) return unavailable;
   try {
     const middleware = getAnalysisMiddleware();
     const supportedModels = middleware.getSupportedModels();

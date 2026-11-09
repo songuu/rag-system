@@ -1,3 +1,4 @@
+import { createLegacyRagRouteResponse } from '@/lib/security/legacy-route-policy';
 import { NextRequest, NextResponse } from 'next/server';
 import * as fs from 'fs';
 import * as path from 'path';
@@ -417,6 +418,8 @@ function calculateIntentConfidence(domainAnalysis: DomainAnalysis, intentAnalysi
 
 // POST: 意图蒸馏
 export async function POST(request: NextRequest) {
+  const unavailable = createLegacyRagRouteResponse();
+  if (unavailable) return unavailable;
   try {
     const body: unknown = await request.json();
     const query = isRecord(body) ? body.query : undefined;
@@ -562,6 +565,8 @@ export async function POST(request: NextRequest) {
 
 // GET: 获取意图蒸馏统计信息
 export async function GET() {
+  const unavailable = createLegacyRagRouteResponse();
+  if (unavailable) return unavailable;
   const centroids = loadCentroids();
   const domainCount = Object.keys(centroids).filter(k => k !== '_meta').length;
   

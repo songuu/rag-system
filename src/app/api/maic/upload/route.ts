@@ -1,3 +1,4 @@
+import { createLegacyRagRouteResponse } from '@/lib/security/legacy-route-policy';
 import { NextRequest, NextResponse } from 'next/server';
 import { parseSlides } from '@/lib/maic/slide-parser';
 import { getMaicStore } from '@/lib/maic/course-store';
@@ -19,7 +20,9 @@ import {
 
 export const runtime = 'nodejs';
 
-export async function POST(req: NextRequest): Promise<NextResponse> {
+export async function POST(req: NextRequest): Promise<Response> {
+  const unavailable = createLegacyRagRouteResponse();
+  if (unavailable) return unavailable;
   const publicationBlock = getUnifiedPublicationWriteBlock();
   if (publicationBlock) return NextResponse.json({ success: false, error: publicationBlock.message, code: publicationBlock.code }, { status: publicationBlock.status });
   try {

@@ -4,7 +4,9 @@
  * 提供 Embedding 配置查看、测试和管理接口
  */
 
-import { NextRequest, NextResponse } from 'next/server';
+import { NextRequest } from 'next/server';
+import { canRagRole, resolveRagSecurityContext } from '@/lib/security/request-context';
+import { runtimeJson, runtimeSecurityResponse } from '@/lib/security/runtime-response';
 import {
   getEmbeddingFactory,
   getEmbeddingConfigSummary,
@@ -22,15 +24,18 @@ export async function GET(request: NextRequest) {
   const action = searchParams.get('action') || 'status';
 
   try {
+    const context = await resolveRagSecurityContext(request);
+    const canManage = canRagRole(context.role, 'manage-runtime');
     switch (action) {
       // 获取配置状态
       case 'status': {
         const summary = getEmbeddingConfigSummary();
         const validation = validateEmbeddingConfig();
         
-        return NextResponse.json({
+        return runtimeJson({
           success: true,
-          config: summary,
+          config: canManage ? summary : { provider: summary.provider, model: summary.model,
+            dimension: summary.dimension, hasApiKey: summary.hasApiKey },
           validation,
           timestamp: new Date().toISOString(),
         });
@@ -42,7 +47,7 @@ export async function GET(request: NextRequest) {
         const provider = factory.getProvider();
         const availableModels = factory.getAvailableModels();
         
-        return NextResponse.json({
+        return runtimeJson({
           success: true,
           provider,
           models: availableModels,
@@ -68,7 +73,7 @@ export async function GET(request: NextRequest) {
         const dimension = getEmbeddingDimension();
         const summary = getEmbeddingConfigSummary();
         
-        return NextResponse.json({
+        return runtimeJson({
           success: true,
           dimension,
           model: summary.model,
@@ -77,14 +82,16 @@ export async function GET(request: NextRequest) {
       }
 
       default:
-        return NextResponse.json({
+        return runtimeJson({
           success: false,
           error: `Unknown action: ${action}`,
         }, { status: 400 });
     }
   } catch (error) {
+    const denied = runtimeSecurityResponse(error);
+    if (denied) return denied;
     console.error('[Embedding Config API] Error:', error);
-    return NextResponse.json({
+    return runtimeJson({
       success: false,
       error: error instanceof Error ? error.message : 'Unknown error',
     }, { status: 500 });
@@ -93,6 +100,7 @@ export async function GET(request: NextRequest) {
 
 export async function POST(request: NextRequest) {
   try {
+    await resolveRagSecurityContext(request, { capability: 'manage-runtime' });
     const body = await request.json();
     const { action } = body;
 
@@ -102,7 +110,7 @@ export async function POST(request: NextRequest) {
         reloadEmbeddingConfig();
         const summary = getEmbeddingConfigSummary();
         
-        return NextResponse.json({
+        return runtimeJson({
           success: true,
           message: 'Embedding 配置已重新加载',
           config: summary,
@@ -127,7 +135,7 @@ export async function POST(request: NextRequest) {
           
           console.log(`[Embedding Test] 成功! 维度: ${dimension}, 耗时: ${duration}ms`);
           
-          return NextResponse.json({
+          return runtimeJson({
             success: true,
             message: 'Embedding 测试成功',
             result: {
@@ -144,7 +152,7 @@ export async function POST(request: NextRequest) {
           });
         } catch (testError) {
           console.error('[Embedding Test] 失败:', testError);
-          return NextResponse.json({
+          return runtimeJson({
             success: false,
             error: testError instanceof Error ? testError.message : 'Embedding 测试失败',
             config: getEmbeddingConfigSummary(),
@@ -166,7 +174,7 @@ export async function POST(request: NextRequest) {
           
           const duration = Date.now() - startTime;
           
-          return NextResponse.json({
+          return runtimeJson({
             success: true,
             message: '批量 Embedding 测试成功',
             result: {
@@ -180,7 +188,7 @@ export async function POST(request: NextRequest) {
           });
         } catch (testError) {
           console.error('[Embedding Batch Test] 失败:', testError);
-          return NextResponse.json({
+          return runtimeJson({
             success: false,
             error: testError instanceof Error ? testError.message : '批量 Embedding 测试失败',
           }, { status: 500 });
@@ -188,14 +196,16 @@ export async function POST(request: NextRequest) {
       }
 
       default:
-        return NextResponse.json({
+        return runtimeJson({
           success: false,
           error: `Unknown action: ${action}`,
         }, { status: 400 });
     }
   } catch (error) {
+    const denied = runtimeSecurityResponse(error);
+    if (denied) return denied;
     console.error('[Embedding Config API] Error:', error);
-    return NextResponse.json({
+    return runtimeJson({
       success: false,
       error: error instanceof Error ? error.message : 'Unknown error',
     }, { status: 500 });

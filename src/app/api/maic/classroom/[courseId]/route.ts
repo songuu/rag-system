@@ -1,3 +1,4 @@
+import { createLegacyRagRouteResponse } from '@/lib/security/legacy-route-policy';
 import { NextRequest, NextResponse } from 'next/server';
 import { createSseResponse } from '@/lib/maic/sse-utils';
 import { getMaicStore } from '@/lib/maic/course-store';
@@ -14,6 +15,8 @@ export async function GET(
   _req: NextRequest,
   { params }: { params: Promise<{ courseId: string }> }
 ): Promise<Response> {
+  const unavailable = createLegacyRagRouteResponse();
+  if (unavailable) return unavailable;
   const { courseId } = await params;
   const store = getMaicStore();
   const course = await store.getCourse(courseId);

@@ -19,7 +19,11 @@
       "Bash(echo \"tsc-exit=$?\")",
       "Bash(echo \"TSC_EXIT=$?\")",
       "Bash(git show *)",
-      "Read(//tmp/**)"
+      "Read(//tmp/**)",
+      "Bash(gh run *)",
+      "WebFetch(domain:docs.dify.ai)",
+      "WebFetch(domain:github.com)",
+      "WebFetch(domain:ragflow.io)"
     ]
   }
 }

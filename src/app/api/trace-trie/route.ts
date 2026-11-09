@@ -1,3 +1,4 @@
+import { createLegacyRagRouteResponse } from '@/lib/security/legacy-route-policy';
 import { NextRequest, NextResponse } from 'next/server';
 import { EnhancedTrie, LogicWaterfallGenerator } from '@/lib/trace-trie';
 import { 
@@ -161,6 +162,8 @@ function extractVocabulary(tokenizer: TokenizerVocabularySource): Map<string, nu
  * 分析文本的 Trace-Trie 分词过程
  */
 export async function POST(request: NextRequest) {
+  const unavailable = createLegacyRagRouteResponse();
+  if (unavailable) return unavailable;
   try {
     const { text, modelNames = ['Xenova/bert-base-multilingual-cased'] } = await request.json() as TraceTrieRequest;
 

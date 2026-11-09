@@ -21,7 +21,7 @@ permissions:
 jobs:
   build-and-deploy:
     name: Build and deploy (server application)
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 50
 
     services:
@@ -40,7 +40,7 @@ jobs:
           --health-retries 12
 
     env:
-      NODE_VERSION: "24"
+      NODE_VERSION: "22.22.0"
       DEPLOY_HOST: ${{ secrets.RAG_SYSTEM_DEPLOY_HOST }}
       DEPLOY_USER: ${{ secrets.RAG_SYSTEM_DEPLOY_USER }}
       DOMAIN: ${{ secrets.RAG_SYSTEM_DOMAIN }}

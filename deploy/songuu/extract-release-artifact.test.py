@@ -9,6 +9,7 @@ import tarfile
 import tempfile
 import time
 import unittest
+from unittest import mock
 
 
 DIRECTORY = Path(__file__).resolve().parent
@@ -27,8 +28,21 @@ if TEST_TEMP_ROOT is not None:
     TEST_TEMP_ROOT.mkdir(parents=True, exist_ok=True)
 
 
+class ReleaseTestTemporaryDirectory(tempfile.TemporaryDirectory):
+    def cleanup(self):
+        # Windows can retain an empty fixture directory briefly after a child
+        # exits. Retry only sharing violations; real cleanup errors must fail.
+        for attempt in range(6):
+            try:
+                return super().cleanup()
+            except PermissionError as error:
+                if os.name != "nt" or getattr(error, "winerror", None) != 32 or attempt == 5:
+                    raise
+                time.sleep(0.02 * (2 ** attempt))
+
+
 def make_temporary_directory():
-    return tempfile.TemporaryDirectory(dir=TEST_TEMP_ROOT)
+    return ReleaseTestTemporaryDirectory(dir=TEST_TEMP_ROOT)
 
 
 def add_directory(archive: tarfile.TarFile, name: str, mode: int = 0o755) -> None:
@@ -355,6 +369,61 @@ class ReleaseArtifactExtractorTest(unittest.TestCase):
             result = run_extractor("extract", str(archive_path), str(destination))
             self.assertNotEqual(result.returncode, 0)
             self.assertEqual((destination / "existing.txt").read_text(), "do not overwrite")
+
+
+class TemporaryDirectoryCleanupTest(unittest.TestCase):
+    @staticmethod
+    def sharing_violation():
+        error = PermissionError("fixture directory is temporarily in use")
+        error.winerror = 32
+        return error
+
+    def test_retries_windows_sharing_violation_during_fixture_cleanup(self):
+        directory = object.__new__(ReleaseTestTemporaryDirectory)
+        with (
+            mock.patch.object(os, "name", "nt"),
+            mock.patch.object(
+                tempfile.TemporaryDirectory,
+                "cleanup",
+                side_effect=[self.sharing_violation(), None],
+            ) as cleanup,
+            mock.patch.object(time, "sleep") as sleep,
+        ):
+            directory.cleanup()
+            self.assertEqual(cleanup.call_count, 2)
+            sleep.assert_called_once_with(0.02)
+
+    def test_persistent_sharing_violation_is_not_ignored(self):
+        directory = object.__new__(ReleaseTestTemporaryDirectory)
+        error = self.sharing_violation()
+        with (
+            mock.patch.object(os, "name", "nt"),
+            mock.patch.object(tempfile.TemporaryDirectory, "cleanup", side_effect=error) as cleanup,
+            mock.patch.object(time, "sleep") as sleep,
+        ):
+            with self.assertRaises(PermissionError) as raised:
+                directory.cleanup()
+            self.assertIs(raised.exception, error)
+            self.assertEqual(cleanup.call_count, 6)
+            self.assertEqual(sleep.call_count, 5)
+            self.assertLessEqual(sum(call.args[0] for call in sleep.call_args_list), 0.63)
+
+    def test_other_cleanup_failures_remain_immediate(self):
+        for platform, code in (("nt", 5), ("posix", 32)):
+            with self.subTest(platform=platform, winerror=code):
+                directory = object.__new__(ReleaseTestTemporaryDirectory)
+                error = PermissionError("permanent fixture cleanup failure")
+                error.winerror = code
+                with (
+                    mock.patch.object(os, "name", platform),
+                    mock.patch.object(tempfile.TemporaryDirectory, "cleanup", side_effect=error) as cleanup,
+                    mock.patch.object(time, "sleep") as sleep,
+                ):
+                    with self.assertRaises(PermissionError) as raised:
+                        directory.cleanup()
+                    self.assertIs(raised.exception, error)
+                    cleanup.assert_called_once_with()
+                    sleep.assert_not_called()
 
 
 if __name__ == "__main__":

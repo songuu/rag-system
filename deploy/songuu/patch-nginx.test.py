@@ -36,7 +36,17 @@ class RagGatewayPublicAccessTests(unittest.TestCase):
         self.config = Path(self.directory.name) / 'default.conf'
         self.env = Path(self.directory.name) / '.env.prod'
         self.config.write_text(BASE, encoding='utf-8')
-        self.env.write_text('RAG_SINGLE_TENANT_TOKEN=' + TOKEN + '\n', encoding='utf-8')
+        self.write_env()
+
+    def write_env(self, token=TOKEN, role='viewer'):
+        content = 'RAG_SINGLE_TENANT_TOKEN=' + token + '\n'
+        if role is not None:
+            content += 'RAG_SINGLE_TENANT_ROLE=' + role + '\n'
+        self.env.write_text(content, encoding='utf-8')
+
+    def assert_unchanged(self, original, backups):
+        self.assertEqual(self.config.read_text(encoding='utf-8'), original)
+        self.assertEqual(set(self.config.parent.glob('default.conf.bak.*')), backups)
 
     def run_patch(self, *args):
         return subprocess.run(
@@ -77,6 +87,120 @@ class RagGatewayPublicAccessTests(unittest.TestCase):
 
     def test_new_install_is_public_and_pipeline_stays_protected(self):
         self.assert_public(self.installed())
+
+    def test_new_public_install_rejects_privileged_and_missing_roles_before_backup(self):
+        for role in ('owner', 'admin', 'member', None):
+            with self.subTest(role=role):
+                self.write_env(role=role)
+                result = self.run_patch()
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn('RAG_SINGLE_TENANT_ROLE=viewer', result.stderr)
+                self.assert_unchanged(BASE, set())
+
+    def test_public_migration_rejects_privileged_and_missing_roles_before_changes(self):
+        original = self.legacy()
+        backups = set(self.config.parent.glob('default.conf.bak.*'))
+        for role in ('owner', 'admin', 'member', None):
+            with self.subTest(role=role):
+                self.write_env(role=role)
+                result = self.run_patch('--public-access')
+                self.assertNotEqual(result.returncode, 0)
+                self.assert_unchanged(original, backups)
+
+    def test_public_refresh_rejects_privileged_missing_and_duplicate_roles(self):
+        original = self.installed()
+        backups = set(self.config.parent.glob('default.conf.bak.*'))
+        for role in ('owner', 'admin', 'member', None, 'viewer\nRAG_SINGLE_TENANT_ROLE=owner'):
+            with self.subTest(role=role):
+                self.write_env(token='rag_next_fixture_token_0123456789abcd', role=role)
+                result = self.run_patch('--refresh-token')
+                self.assertNotEqual(result.returncode, 0)
+                self.assert_unchanged(original, backups)
+
+    def test_public_install_rejects_alternate_duplicate_env_assignments(self):
+        for name, assignment in (
+            ('RAG_SINGLE_TENANT_ROLE', 'RAG_SINGLE_TENANT_ROLE = owner'),
+            ('RAG_SINGLE_TENANT_ROLE', 'export RAG_SINGLE_TENANT_ROLE=owner'),
+            ('RAG_SINGLE_TENANT_TOKEN', 'RAG_SINGLE_TENANT_TOKEN = alternate_fixture_token_0123456789'),
+        ):
+            with self.subTest(assignment=assignment):
+                self.write_env()
+                with self.env.open('a', encoding='utf-8') as env_file:
+                    env_file.write(assignment + '\n')
+                result = self.run_patch()
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(name + ' has duplicate assignments', result.stderr)
+                self.assert_unchanged(BASE, set())
+
+    def test_privileged_refresh_requires_a_direct_unambiguous_active_session_guard(self):
+        protected = self.legacy()
+        backups = set(self.config.parent.glob('default.conf.bak.*'))
+        self.write_env(role='owner')
+        for replacement in (
+            '# if ($dm_authed = 0) { return 401; }',
+            'add_header X-Fake "if ($dm_authed = 0) { return 401; }";',
+            'if ($dm_authed != 1) { return 401; }',
+            'if ($unrelated = 1) {\n        if ($dm_authed = 0) { return 401; }\n        }',
+            'if ($dm_authed = 0) { return 401; }\n        if ($dm_authed = 0) { return 401; }',
+        ):
+            with self.subTest(replacement=replacement):
+                text = protected.replace('        if ($dm_authed = 0) { return 401; }', '        ' + replacement)
+                self.config.write_text(text, encoding='utf-8')
+                self.assertNotEqual(self.run_patch('--refresh-token').returncode, 0)
+                self.assert_unchanged(text, backups)
+
+    def test_public_install_rejects_shell_environment_overrides(self):
+        for statement in (
+            'unset RAG_SINGLE_TENANT_ROLE',
+            'declare -x RAG_SINGLE_TENANT_ROLE=owner',
+            'X=fixture RAG_SINGLE_TENANT_ROLE=owner',
+            'X=$RAG_SINGLE_TENANT_ROLE',
+            'X=$(echo owner)',
+        ):
+            with self.subTest(statement=statement):
+                self.write_env()
+                with self.env.open('a', encoding='utf-8') as env_file:
+                    env_file.write(statement + '\n')
+                result = self.run_patch()
+                self.assertNotEqual(result.returncode, 0)
+                self.assert_unchanged(BASE, set())
+
+    def test_public_install_rejects_non_shell_line_separators(self):
+        for separator in ('\v', '\f', '\r', '\x85', '\u2028', '\u2029', '\u00a0'):
+            with self.subTest(separator=repr(separator)):
+                self.write_env(role=None)
+                with self.env.open('a', encoding='utf-8', newline='') as env_file:
+                    env_file.write('X=fixture' + separator + 'RAG_SINGLE_TENANT_ROLE=viewer\n')
+                result = self.run_patch()
+                self.assertNotEqual(result.returncode, 0)
+                self.assert_unchanged(BASE, set())
+
+    def test_public_api_has_method_policy_and_precise_safe_post_routes(self):
+        text = self.installed()
+        self.assertIn('set $rag_public_request "$request_method:$uri";', text)
+        self.assertIn('if ($rag_public_allowed = 0) { return 403; }', text)
+        spec = importlib.util.spec_from_file_location('rag_nginx_method_policy', SCRIPT)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        _, _, block = module.find_block(text, '    location ^~ /rag-api/ {')
+        patterns = re.findall(r'if \(\$rag_public_request ~ "([^"]+)"\) \{ set \$rag_public_allowed 1; \}', block)
+        self.assertEqual(len(patterns), 2)
+        def allowed(method, uri):
+            return any(re.fullmatch(pattern, method + ':' + uri) for pattern in patterns)
+        for path in ('ask', 'ask/citations/preview', 'model-selection', 'model-warmup', 'document-search', 'knowledge-graph/paths'):
+            self.assertTrue(allowed('POST', '/rag-api/' + path), path)
+        for method, path in (
+            ('POST', 'model-config'), ('POST', 'embedding-config'), ('POST', 'documents/publications'),
+            ('POST', 'upload'), ('POST', 'knowledge-graph/builds'), ('POST', 'ask/conversation-identity'),
+            ('POST', 'ask/../model-config'), ('POST', 'ask%2f../model-config'), ('POST', 'ask/'),
+            ('POST', 'ask%00'), ('POST', 'ask;model-config'), ('DELETE', 'documents'),
+            ('PATCH', 'documents'), ('PUT', 'ask'), ('OPTIONS', 'ask'), ('POST', 'ask/anything'),
+        ):
+            self.assertFalse(allowed(method, '/rag-api/' + path), (method, path))
+        for path in ('model-config', 'embedding-config', 'ollama/models'):
+            self.assertTrue(allowed('GET', '/rag-api/' + path))
+            self.assertTrue(allowed('HEAD', '/rag-api/' + path))
+        self.assertIn('if ($uri ~ "^/rag-api/(?:traces|reinitialize)(?:/|$)") { return 403; }', block)
 
     def test_existing_public_policy_migration_is_idempotent(self):
         self.legacy()
@@ -127,7 +251,7 @@ class RagGatewayPublicAccessTests(unittest.TestCase):
         )
         self.config.write_text(text, encoding='utf-8')
         next_token = 'rag_next_fixture_token_0123456789abcd'
-        self.env.write_text('RAG_SINGLE_TENANT_TOKEN=' + next_token + '\n', encoding='utf-8')
+        self.write_env(token=next_token)
         result = self.run_patch('--refresh-token')
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.config.read_text(encoding='utf-8'), text.replace(TOKEN, next_token))
@@ -135,7 +259,7 @@ class RagGatewayPublicAccessTests(unittest.TestCase):
     def test_token_refresh_only_changes_rag_bearer(self):
         original = self.legacy()
         next_token = 'rag_next_fixture_token_0123456789abcd'
-        self.env.write_text('RAG_SINGLE_TENANT_TOKEN=' + next_token + '\n', encoding='utf-8')
+        self.write_env(token=next_token, role='owner')
         result = self.run_patch('--refresh-token')
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.config.read_text(encoding='utf-8'), original.replace(TOKEN, next_token))
@@ -158,8 +282,42 @@ class RagGatewayPublicAccessTests(unittest.TestCase):
         self.env.write_text('RAG_SINGLE_TENANT_TOKEN=unsafe"token\n', encoding='utf-8')
         result = self.run_patch()
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn('unsafe nginx header format', result.stderr)
+        self.assertIn('declarative literal env assignments', result.stderr)
         self.assertEqual(self.config.read_text(encoding='utf-8'), BASE)
+
+    def test_public_install_accepts_quoted_literal_role_and_token(self):
+        self.env.write_text(
+            "export RAG_SINGLE_TENANT_TOKEN='" + TOKEN + "'\n"
+            'RAG_SINGLE_TENANT_ROLE="viewer" # explicit public reader\n',
+            encoding='utf-8',
+        )
+        self.assert_public(self.installed())
+
+    def test_access_check_never_writes_public_protected_or_absent_configuration(self):
+        for policy in ('absent', 'public', 'protected'):
+            with self.subTest(policy=policy):
+                if policy == 'public':
+                    self.installed()
+                elif policy == 'protected':
+                    self.config.write_text(BASE, encoding='utf-8')
+                    self.legacy()
+                    self.write_env(role='owner')
+                original = self.config.read_text(encoding='utf-8')
+                backups = set(self.config.parent.glob('default.conf.bak.*'))
+                result = self.run_patch('--check-access')
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn('access-policy=' + policy, result.stdout)
+                self.assertNotIn(TOKEN, result.stdout)
+                self.assert_unchanged(original, backups)
+
+    def test_access_check_rejects_same_token_role_escalation_and_missing_role(self):
+        original = self.installed()
+        backups = set(self.config.parent.glob('default.conf.bak.*'))
+        for role in ('owner', 'admin', 'member', None):
+            with self.subTest(role=role):
+                self.write_env(role=role)
+                self.assertNotEqual(self.run_patch('--check-access').returncode, 0)
+                self.assert_unchanged(original, backups)
 
 
 
