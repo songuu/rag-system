@@ -1,4 +1,5 @@
-import { NextResponse } from 'next/server';
+import { NextResponse, type NextRequest } from 'next/server';
+import type { ServiceComponentRole } from '@/lib/ops/service-health-and-alerts';
 import { getCurrentRagSystem } from '@/lib/rag-instance';
 import { getConfigSummary } from '@/lib/model-config';
 import { getEmbeddingConfigSummary } from '@/lib/embedding-config';
@@ -16,8 +17,20 @@ import { redactErrorForLog } from '@/lib/security/error-redaction';
 import { checkElasticsearchReadiness } from '@/lib/elasticsearch/client';
 import { getElasticsearchRuntimeConfig } from '@/lib/elasticsearch/config';
 
-// GET /api/health - 系统健康检查
-export async function GET() {
+const VALID_HEALTH_COMPONENTS = new Set<ServiceComponentRole>([
+  'web', 'ingestion-worker', 'search-index-worker', 'graph-control-worker',
+]);
+
+// GET /api/health - 系统健康检查（支持可选 ?component=web|ingestion-worker|search-index-worker|graph-control-worker）
+export async function GET(request: NextRequest) {
+  const rawComponent = request?.nextUrl?.searchParams?.get('component')?.trim() ?? null;
+  if (rawComponent !== null && rawComponent !== '' && !VALID_HEALTH_COMPONENTS.has(rawComponent as ServiceComponentRole)) {
+    return NextResponse.json(
+      { success: false, status: 'invalid_component', error: '不支持的健康检查组件名称' },
+      { status: 400, headers: { 'cache-control': 'no-store' } }
+    );
+  }
+  const componentRole: ServiceComponentRole = (rawComponent as ServiceComponentRole) || 'web';
   try {
     // 获取实际的模型配置
     const llmConfig = getConfigSummary();
@@ -30,6 +43,7 @@ export async function GET() {
       return NextResponse.json({
         success: persistence.schemaReady,
         status: persistence.schemaReady ? 'control_plane_ready' : 'not_ready',
+        component: componentRole,
         publication: { mode: 'active', check: 'control-plane' },
         persistence,
         modelConfig: publicModelConfig(llmConfig, embeddingConfig),
@@ -54,6 +68,7 @@ export async function GET() {
       return NextResponse.json({
         success: false,
         status: 'not_ready',
+        component: componentRole,
         persistence,
         elasticsearch,
         modelConfig: publicModelConfig(llmConfig, embeddingConfig),
@@ -66,6 +81,7 @@ export async function GET() {
     if (isVectorBackendDisabled()) {
       return NextResponse.json({
         success: true,
+        component: componentRole,
         ragSystem: {
           initialized: false,
           documentCount: 0,
@@ -98,6 +114,7 @@ export async function GET() {
     return NextResponse.json({
       success: ready,
       status: remoteVectorBackend ? 'control_plane_ready' : ready ? 'ready' : 'not_ready',
+      component: componentRole,
       ragSystem: {
         initialized: status.initialized,
         documentCount: status.documentCount,
@@ -124,6 +141,7 @@ export async function GET() {
       return NextResponse.json({
         success: false,
         status: 'not_ready',
+        component: componentRole,
         error: '健康检查失败',
         ...(process.env.RAG_UNIFIED_PUBLICATION_MODE?.trim().toLowerCase() === 'active'
           ? { publication: { mode: 'active', check: 'control-plane' } } : {}),
@@ -132,9 +150,10 @@ export async function GET() {
       }, { status: 503, headers: { 'cache-control': 'no-store' } });
     } catch {
       return NextResponse.json(
-        { 
+        {
           success: false,
           status: 'not_ready',
+          component: componentRole,
           error: '健康检查失败'
         },
         { status: 503, headers: { 'cache-control': 'no-store' } }

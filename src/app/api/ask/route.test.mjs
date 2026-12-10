@@ -284,6 +284,7 @@ export function resetModelSignals() {
   modelAnswer = 'generated answer';
   modelStopReason = 'stop';
   modelStreamFixture = undefined;
+  delete globalThis.askJudgmentFixture;
   globalThis.askModelTransportBindings = [];
 }
 export function setModelStopReason(value) { modelStopReason = value; }
@@ -313,7 +314,13 @@ export function createLLM(modelName, options) {
         usage_metadata: { input_tokens: 9, output_tokens: 3, total_tokens: 12 } });
     })();
   }, withStructuredOutput(_schema, structuredOptions) {
-    return { async invoke() { const parsed = { coverage: 'complete', evidenceNumbers: [1] };
+    return { async invoke(prompt,invokeOptions) {
+      if(structuredOptions?.name==='grounded_judgment'){
+        binding.invokeSignal=invokeOptions?.signal;signals.generate++;
+        signals.prompts.push(prompt.map(message=>message.content).join('\\n\\n'));
+        return {parsed:globalThis.askJudgmentFixture??{verdict:'unknown',sentences:[]},raw:{response_metadata:{done_reason:modelStopReason}}};
+      }
+      const parsed = { coverage: 'complete', evidenceNumbers: [1] };
       return structuredOptions?.includeRaw ? { parsed, raw: { response_metadata: { done_reason: modelStopReason } } } : parsed; } };
   }, async invoke(prompt, invokeOptions) {
     binding.invokeSignal = invokeOptions?.signal;
@@ -355,6 +362,23 @@ export function buildReranker() {
   } };
 }
 `);
+// Real OIDC/session/ACL verification is exercised by auth integration tests.
+// This route fixture supplies an authorized server context to reach the gate.
+const oidcRuntimeStubUrl = 'data:text/javascript,' + encodeURIComponent(`
+import { RagSecurityError } from '@/lib/security/request-context';
+let actorId = 'oidc-actor-a';
+export function setOidcRouteActor(value) { actorId = value; }
+export async function resolveOidcRagContext(request, options) {
+  if (request.headers.get('authorization') !== 'Bearer oidc-route-token') {
+    throw new RagSecurityError({ code: 'RAG_AUTH_INVALID', status: 401,
+      message: 'Fixture authentication failed.', requestId: options.requestId });
+  }
+  return { actorId, tenantId: options.env.RAG_DEFAULT_TENANT_ID,
+    corpusId: options.env.RAG_DEFAULT_CORPUS_ID, role: 'owner',
+    accessMode: 'oidc', enforceIsolation: true, runtimeAdministrator: true,
+    requestId: options.requestId };
+}
+`);
 const moduleStubs = new Map([
   // Live PG/Milvus authorization is covered by document citation adapter tests.
   ['@/lib/rag/citations/document-runtime', 'data:text/javascript,' + encodeURIComponent(`
@@ -380,6 +404,10 @@ const moduleStubs = new Map([
 
 registerHooks({
   resolve(specifier, context, nextResolve) {
+    if (specifier === './auth-runtime'
+      && context.parentURL?.endsWith('/security/request-context.ts')) {
+      return { url: oidcRuntimeStubUrl, shortCircuit: true };
+    }
     if (
       specifier === '../../model-config'
       && context.parentURL?.endsWith('/rag/multimodal/pdf-visual-lane.ts')
@@ -456,6 +484,8 @@ delete process.env.RAG_AGENTIC_RETRIEVAL_MODE;
 delete process.env.RAG_AGENTIC_DECISION_MODE;
 
 const { setRerankFixture, getRerankCalls, getRerankInputs } = await import(rerankProviderStubUrl);
+const { setOidcRouteActor } = await import(oidcRuntimeStubUrl);
+const { prepareAskRequest } = await import('./prepared-request.ts');
 const { NextRequest } = await import('next/server');
 const { setAgenticFixture, getAgenticQuerySignals } = await import('@/lib/agentic-rag');
 const {
@@ -472,6 +502,7 @@ const {
   invokeGenerationWithDeadline,
   isOptionalKnowledgeGraphFailure,
   sanitizeDurableAskReplayValue,
+  executePreparedAsk,
 } = await import('./runtime.ts');
 const { Neo4jOperationError } = await import('@/lib/neo4j/driver');
 const { PostgresQueryError } = await import('@/lib/postgres/client');
@@ -763,17 +794,20 @@ test('POST never presents a token-limited answer as completed success', async t 
   assert.equal(body.answer, undefined);
 });
 
-test('POST ordinary SSE emits real answer chunks before completion and meters one generation', async t => {
+test('POST ordinary SSE waits for output validation before publishing answer text and meters one generation', async t => {
   t.after(() => resetModelSignals());
   resetVectorIngestStateForTests();
   setMilvusFixture({ searchResults: [denseResult()] });
   resetModelSignals();
   let finish;
   const completed = new Promise(resolve => { finish = resolve; });
+  let firstChunk;
+  const produced = new Promise(resolve => { firstChunk = resolve; });
   t.after(() => finish());
   setModelStreamFixture(async function* () {
     yield new AIMessageChunk({ content: '', additional_kwargs: { reasoning_content: 'PRIVATE_REASONING' } });
     yield new AIMessageChunk({ content: '真实增量' });
+    firstChunk();
     await completed;
     yield new AIMessageChunk({ content: '回答。', response_metadata: { done_reason: 'stop' },
       usage_metadata: { input_tokens: 9, output_tokens: 3, total_tokens: 12 } });
@@ -785,11 +819,12 @@ test('POST ordinary SSE emits real answer chunks before completion and meters on
     const response = await POST(request);
     const reader = response.body.getReader();
     const decoder = new TextDecoder();
-    while (!body.includes('event: answer_delta')) {
+    while (!body.includes('event: status')) {
       const next = await reader.read(); assert.equal(next.done, false);
       body += decoder.decode(next.value, { stream: true });
     }
-    assert.match(body, /真实增量/);
+    await produced;
+    assert.doesNotMatch(body, /真实增量|event: answer_delta/);
     assert.doesNotMatch(body, /event: result/);
     finish();
     for (;;) { const next = await reader.read(); if (next.done) break; body += decoder.decode(next.value, { stream: true }); }
@@ -797,6 +832,7 @@ test('POST ordinary SSE emits real answer chunks before completion and meters on
     return response;
   });
   assert.doesNotMatch(body, /PRIVATE_REASONING/);
+  assert.match(body, /event: answer_delta/);
   assert.match(body, /"answer":"真实增量回答。"/);
   assert.equal(getModelSignals().stream, 1);
   assert.equal(getModelSignals().generate, 1);
@@ -807,7 +843,45 @@ test('POST ordinary SSE emits real answer chunks before completion and meters on
   assert.deepEqual(usage.tokens, { measurement: 'provider', inputTokens: 9, outputTokens: 3 });
 });
 
-test('POST streamed length termination sends a failed final envelope after provisional deltas', async t => {
+test('POST rejects malformed answer presentation before success or SSE answer drafts, including Agent results', async t => {
+  t.after(()=>{resetModelSignals();setScopedAgentFixture(undefined);});
+  resetVectorIngestStateForTests();setMilvusFixture({searchResults:[denseResult()]});
+  for(const answer of ['PRIVATE_BAD 事实[1] (score: 0.9998)。','PRIVATE_BAD 事实。\n\n引用：[1]']){
+    for(const useAgenticRAG of [false,true]){
+      resetModelSignals();setModelAnswer(answer);setScopedAgentFixture({answer});
+      const response=await POST(milvusAskRequest('请总结主要结论',{useAgenticRAG}));
+      const body=await response.json();assert.equal(response.status,502);assert.equal(body.code,'RAG_ANSWER_PRESENTATION_INVALID');
+      assert.equal(body.answer,undefined);assert.ok(!JSON.stringify(body).includes('PRIVATE_BAD'));
+      assert.ok(getModelSignals().prompts.every(prompt=>!prompt.includes('(score:')));
+    }
+    resetModelSignals();setModelAnswer(answer);
+    const request=milvusAskRequest('请总结主要结论');request.headers.set('accept','text/event-stream');
+    const text=await(await POST(request)).text();
+    assert.match(text,/RAG_ANSWER_PRESENTATION_INVALID/);assert.doesNotMatch(text,/event: answer_delta|event: result|PRIVATE_BAD/);
+  }
+});
+
+test('POST single judgments render verified quotes, retain one model call and fail safely for bad decisions',async t=>{
+  t.after(()=>resetModelSignals());resetVectorIngestStateForTests();resetModelSignals();
+  const fact='该部族始终在甲城附近活动。';setMilvusFixture({searchResults:[{...denseResult(),content:fact,metadata:{...denseResult().metadata,startOffset:0,endOffset:fact.length}}]});
+  globalThis.askJudgmentFixture={verdict:'yes',sentences:['1:1']};
+  const response=await POST(milvusAskRequest('该部族是否在甲城附近活动？'));
+  const body=await response.json();assert.equal(response.status,200);assert.equal(body.answer,'是。\n\n原文：“'+fact+'”[1]');
+  assert.equal(getModelSignals().generate,1);assert.equal(getModelSignals().stream??0,0);
+  assert.equal(globalThis.askModelTransportBindings[0].invokeSignal,globalThis.askModelTransportBindings[0].options.requestSignal);
+  globalThis.askJudgmentFixture={verdict:'yes',sentences:['PRIVATE_INVENTED']};
+  const rejected=await POST(milvusAskRequest('该部族是否在甲城附近活动？'));
+  assert.equal(rejected.status,502);const invalid=await rejected.json();assert.equal(invalid.code,'RAG_JUDGMENT_DECISION_INVALID');
+  assert.equal(invalid.answer,undefined);assert.ok(!JSON.stringify(invalid).includes('PRIVATE_INVENTED'));
+  const request=milvusAskRequest('该部族是否在甲城附近活动？');request.headers.set('accept','text/event-stream');
+  const text=await(await POST(request)).text();assert.match(text,/RAG_JUDGMENT_DECISION_INVALID/);
+  assert.doesNotMatch(text,/event: answer_delta|event: result|PRIVATE_INVENTED/);
+  globalThis.askJudgmentFixture={verdict:'yes',sentences:['1:1']};setModelStopReason('length');
+  const limited=await POST(milvusAskRequest('该部族是否在甲城附近活动？'));assert.equal(limited.status,502);
+  assert.equal((await limited.json()).code,'RAG_GENERATION_OUTPUT_LIMIT');
+});
+
+test('POST streamed length termination sends a failed final envelope without answer drafts', async t => {
   t.after(() => resetModelSignals());
   resetVectorIngestStateForTests();
   setMilvusFixture({ searchResults: [denseResult()] });
@@ -815,7 +889,7 @@ test('POST streamed length termination sends a failed final envelope after provi
   const request = milvusAskRequest('请总结文档中的主要结论');
   request.headers.set('accept', 'text/event-stream');
   const body = await (await POST(request)).text();
-  assert.match(body, /event: answer_delta/);
+  assert.doesNotMatch(body, /event: answer_delta/);
   assert.match(body, /event: error/);
   assert.match(body, /"status":502/);
   assert.match(body, /RAG_GENERATION_OUTPUT_LIMIT/);
@@ -1001,6 +1075,88 @@ test('unified publication blocks legacy durable result reads and recovery', asyn
     assert.equal(recover.status, 503);
     assert.equal((await recover.json()).code, 'PUBLICATION_READ_UNAVAILABLE');
   } finally { delete process.env.RAG_UNIFIED_PUBLICATION_MODE; }
+});
+
+test('OIDC rejects durable POST before model, retrieval or durable filesystem work', async t => {
+  const runtime = await configureDurableAskRoute(t, { mode: 'active' });
+  useOidcRoute(t);
+  setMilvusFixture({ searchResults: [denseResult()] });
+  resetModelSignals();
+  const request = durableMilvusAskRequest('private OIDC durable question', 'oidc-durable-disabled');
+  request.headers.set('authorization', 'Bearer oidc-route-token');
+  const response = await POST(request);
+  assert.equal(response.status, 422);
+  assert.equal((await response.json()).code, 'OIDC_DURABLE_UNSUPPORTED');
+  assert.equal(getModelSignals().embed, 0);
+  assert.equal(getModelSignals().generate, 0);
+  assert.equal(getMilvusSignals().connect, 0);
+  assert.equal(existsSync(runtime.root), false);
+});
+
+test('OIDC executor defense rejects durable prepared input before provider or storage work', async t => {
+  const runtime = await configureDurableAskRoute(t, { mode: 'active' });
+  useOidcRoute(t);
+  setMilvusFixture({ searchResults: [denseResult()] });
+  resetModelSignals();
+  const request = milvusAskRequest('private OIDC durable executor question');
+  request.headers.set('authorization', 'Bearer oidc-route-token');
+  const prepared = await prepareAskRequest(request, 'oidc-prepared-defense');
+  const response = await executePreparedAsk(request, {
+    ...prepared, input: { ...prepared.input, executionMode: 'durable' },
+  });
+  assert.equal(response.status, 422);
+  assert.equal((await response.json()).code, 'OIDC_DURABLE_UNSUPPORTED');
+  assert.equal(getModelSignals().embed, 0);
+  assert.equal(getModelSignals().generate, 0);
+  assert.equal(getMilvusSignals().connect, 0);
+  assert.equal(existsSync(runtime.root), false);
+});
+
+test('OIDC blocks every legacy durable read and management action for an authorized administrator', async t => {
+  const runtime = await configureDurableAskRoute(t, { mode: 'active' });
+  useOidcRoute(t);
+  setMilvusFixture({ searchResults: [] });
+  resetModelSignals();
+  const unauthorized = durableAskStatusRequest('oidc-read-key', { includeResult: true, threadId: 'another-actor-thread' });
+  unauthorized.headers.delete('authorization');
+  assert.equal((await GET(unauthorized)).status, 401);
+  for (const includeResult of [false, true]) {
+    const request = durableAskStatusRequest('oidc-read-key', { includeResult, threadId: 'another-actor-thread' });
+    request.headers.set('authorization', 'Bearer oidc-route-token');
+    const response = await GET(request);
+    assert.equal(response.status, 410);
+    assert.equal((await response.json()).code, 'OIDC_DURABLE_UNSUPPORTED');
+  }
+  for (const action of ['recover', 'cancel', 'delete']) {
+    const request = durableAskManagementRequest({ action, threadId: 'another-actor-thread', expectedRevision: 1, expectedGenerationId: 'generation-1' });
+    request.headers.set('authorization', 'Bearer oidc-route-token');
+    const response = await PATCH(request);
+    assert.equal(response.status, 410);
+    assert.equal((await response.json()).code, 'OIDC_DURABLE_UNSUPPORTED');
+  }
+  assert.equal(existsSync(runtime.root), false);
+  assert.equal(getModelSignals().embed, 0);
+  assert.equal(getModelSignals().generate, 0);
+  assert.equal(getMilvusSignals().connect, 0);
+});
+
+test('OIDC synchronous Ask partitions context and answer cache identities by authenticated actor', async t => {
+  useOidcRoute(t);
+  const bodies = [];
+  for (const actor of ['oidc-actor-a', 'oidc-actor-a', 'oidc-actor-b']) {
+    setOidcRouteActor(actor);
+    setMilvusFixture({ searchResults: [denseResult()] });
+    resetModelSignals();
+    const request = milvusAskRequest('same question and evidence for two principals');
+    request.headers.set('authorization', 'Bearer oidc-route-token');
+    request.headers.set('x-rag-actor-id', 'forged-client-actor');
+    const response = await POST(request);
+    assert.equal(response.status, 200);
+    bodies.push(await response.json());
+  }
+  assert.deepEqual(bodies[0].cacheIdentity, bodies[1].cacheIdentity);
+  assert.notEqual(bodies[0].cacheIdentity.context, bodies[2].cacheIdentity.context);
+  assert.notEqual(bodies[0].cacheIdentity.answer, bodies[2].cacheIdentity.answer);
 });
 
 test('unified publication rejects retrieval before Ollama embedding warmup', async () => {
@@ -3499,6 +3655,17 @@ const durableAskRouteEnvironmentKeys = [
   'RAG_AGENTIC_RUNTIME', 'RAG_AGENTIC_RETRIEVAL_MODE', 'RAG_AGENTIC_DECISION_MODE',
   'RAG_SINGLE_TENANT_ROLE',
 ];
+
+function useOidcRoute(t) {
+  const previousMode = process.env.RAG_ACCESS_MODE;
+  process.env.RAG_ACCESS_MODE = 'oidc';
+  setOidcRouteActor('oidc-actor-a');
+  t.after(() => {
+    if (previousMode === undefined) delete process.env.RAG_ACCESS_MODE;
+    else process.env.RAG_ACCESS_MODE = previousMode;
+    setOidcRouteActor('oidc-actor-a');
+  });
+}
 
 async function configureDurableAskRoute(
   t,

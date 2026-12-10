@@ -1,6 +1,7 @@
 import type { Metadata } from 'next';
 import KnowledgeWorkspaceNav from '@/components/KnowledgeWorkspaceNav';
 import DocumentManagementWorkspace from '@/components/documents/DocumentManagementWorkspace';
+import KnowledgeWorkspaceShell from '@/components/documents/KnowledgeWorkspaceShell';
 import styles from '@/components/documents/KnowledgeWorkspace.module.css';
 
 export const metadata: Metadata = {
@@ -11,8 +12,9 @@ export const metadata: Metadata = {
 export default function DocumentsPage() {
   return (
     <div className={styles.page}>
-      <KnowledgeWorkspaceNav active="documents" />
-      <DocumentManagementWorkspace />
+      <KnowledgeWorkspaceShell navigation={<KnowledgeWorkspaceNav active="documents" />}>
+        <DocumentManagementWorkspace />
+      </KnowledgeWorkspaceShell>
     </div>
   );
 }

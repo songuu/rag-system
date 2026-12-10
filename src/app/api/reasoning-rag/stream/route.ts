@@ -12,6 +12,9 @@ import { createLegacyRagRouteResponse } from '@/lib/security/legacy-route-policy
 import { getUnifiedPublicationWriteBlock } from '@/lib/security/unified-publication-write-guard';
 import { routeIntent, IntentClassification } from '@/lib/intent-router';
 import { executeLaneByIntent, LaneConfig, StreamEvent } from '@/lib/lane-handlers';
+import { getConfigSummary } from '@/lib/model-config';
+import { getEmbeddingConfigSummary } from '@/lib/embedding-config';
+import { hydrateEmbeddingIndex } from '@/lib/embedding-index-persistence';
 
 // 发送 SSE 事件
 function sendEvent(controller: ReadableStreamDefaultController, event: StreamEvent) {
@@ -35,16 +38,23 @@ export async function POST(request: NextRequest) {
       );
     }
 
+    await hydrateEmbeddingIndex();
+    const modelSummary = getConfigSummary();
+    const embeddingSummary = getEmbeddingConfigSummary();
+    const defaultFastModel = modelSummary.fastLlmModel || modelSummary.llmModel || 'llama3.1';
+    const defaultReasoningModel = modelSummary.reasoningModel || modelSummary.llmModel || 'deepseek-r1:7b';
+    const defaultEmbeddingModel = embeddingSummary.model || 'qwen3-embedding';
+
     // 提取配置
     const {
       // 路由配置
-      routerModel = 'llama3.2:1b',
+      routerModel: rawRouterModel,
       enableRouting = true,
       
       // 模型配置
-      fastModel = 'qwen2.5:0.5b',        // Lane 1 & 2 使用快速模型
-      reasoningModel = 'deepseek-r1:7b',  // Lane 3 使用推理模型
-      embeddingModel = 'nomic-embed-text',
+      fastModel = defaultFastModel,        // Lane 1 & 2 使用快速模型
+      reasoningModel = defaultReasoningModel,  // Lane 3 使用推理模型
+      embeddingModel = defaultEmbeddingModel,
       
       // RAG 配置
       topK = 50,
@@ -63,6 +73,10 @@ export async function POST(request: NextRequest) {
       // 强制指定车道（可选）
       forceLane = null
     } = config;
+    const routerModel =
+      typeof rawRouterModel === 'string' && rawRouterModel.trim() && rawRouterModel !== 'llama3.2:1b'
+        ? rawRouterModel.trim()
+        : fastModel;
 
     console.log(`[STREAM API] 接收到的配置:`, {
       fastModel,

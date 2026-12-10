@@ -16,7 +16,10 @@ const {
   assertDatabaseUrlHasNoSslParameters,
   formatCliError,
   grantApplicationRole,
+  grantConnectorSyncRole,
   grantDirectReadonlyRole,
+  grantSourceAuthorityRole,
+  grantUsageQuotaRole,
   loadMigrations,
   resolveSeedScope,
   resolveDatabaseUrl,
@@ -38,6 +41,54 @@ test('migration runner rejects connection-string TLS parameters that override ex
   assert.doesNotThrow(() => assertDatabaseUrlHasNoSslParameters(
     'postgresql://rag:secret@db.internal/rag'
   ));
+});
+
+test('knowledge configuration grants preserve immutable history and remove prior column privileges', async () => {
+  const statements = [];
+  const client = fakeClient(async sql => { statements.push(sql); return { rows: [], rowCount: 0 }; });
+  await grantApplicationRole(client, 'knowledge_app');
+  const sql = statements.join('\n');
+  assert.match(sql, /grant select, insert on table public\.knowledge_base_config_revisions/i);
+  assert.match(sql, /grant update \(version, draft_revision, active_revision, updated_at\) on table public\.knowledge_base_config_heads/i);
+  assert.match(sql, /revoke all privileges \(tenant_id, corpus_id, version, draft_revision, active_revision, updated_at\) on table public\.knowledge_base_config_heads/i);
+  assert.match(sql, /grant execute on function public\.rag_knowledge_config_has_publications\(text,text\)/i);
+  assert.match(sql, /grant execute on function public\.rag_lock_knowledge_config\(text,text,boolean\)/i);
+  assert.equal(statements.some(s => /^grant (?:all|update|delete)[\s\S]*on table public\.knowledge_base_config_revisions/i.test(s)), false);
+  assert.equal(statements.some(s => /grant insert[^;]*actor_database_role[^;]*knowledge_base_config_audit_events/i.test(s)), false);
+  statements.length = 0;
+  await grantDirectReadonlyRole(client, 'knowledge_readonly');
+  assert.ok(statements.some(s => /revoke all privileges on table[^;]*knowledge_base_config_heads/i.test(s)));
+  assert.equal(statements.some(s => /grant[^;]*knowledge_base_config_/i.test(s)), false);
+});
+
+test('ingestion grants limit mutation to source receipt and fenced job columns', async () => {
+  const statements = [];
+  const client = fakeClient(async sql => { statements.push(sql); return { rows: [], rowCount: 0 }; });
+  await grantApplicationRole(client, 'ingestion_app');
+  const sql = statements.join('\n');
+  assert.match(sql, /grant select, insert on table public\.ingestion_jobs/);
+  assert.match(sql, /grant update \(status, attempts, next_attempt_at, lease_token, lease_generation, lease_expires_at, error_code, updated_at\) on table public\.ingestion_jobs/);
+  assert.match(sql, /grant execute on function public\.rag_lock_ingestion_authorization\(text,text,text,text\)/);
+  assert.ok(statements.every(s => !/^grant (?:all|delete|update)\s+on table public\.ingestion_jobs/.test(s)));
+  statements.length = 0;
+  await grantDirectReadonlyRole(client, 'ingestion_readonly');
+  assert.ok(statements.some(s => /revoke all privileges on table[^;]*ingestion_jobs/.test(s)));
+  assert.ok(statements.some(s => /revoke all privileges \(id, tenant_id, corpus_id, request_id/.test(s)));
+  assert.ok(statements.every(s => !/^grant[^;]*(?:table public\.ingestion_|function public\.rag_lock_ingestion_authorization)/.test(s)));
+});
+
+test('manual retry grants expose immutable links and one boolean helper only; readonly removes table and column rights',async()=>{
+ const statements=[];const client=fakeClient(async sql=>{statements.push(sql);return {rows:[],rowCount:0};});
+ await grantApplicationRole(client,'retry_app');
+ assert.ok(statements.some(sql=>/^grant select, insert on table public\.ingestion_manual_retries/.test(sql)));
+ assert.ok(statements.some(sql=>/^grant execute on function public\.rag_ingestion_retry_blocked\(text,text,uuid\)/.test(sql)));
+ assert.ok(statements.every(sql=>!/^grant (?:all|update|delete|truncate)[^;]*ingestion_manual_retries/.test(sql)));
+ assert.ok(statements.every(sql=>!/^grant[^;]*rag_guard_ingestion_manual_retry/.test(sql)));
+ statements.length=0;await grantDirectReadonlyRole(client,'retry_readonly');
+ assert.ok(statements.some(sql=>/revoke all privileges on table[^;]*ingestion_manual_retries/.test(sql)));
+ assert.ok(statements.some(sql=>/revoke all privileges \(tenant_id, corpus_id, parent_request_id, retry_request_id, root_request_id, depth, intent_digest, created_at\) on table public\.ingestion_manual_retries/.test(sql)));
+ assert.ok(statements.some(sql=>/revoke all privileges on function public\.rag_ingestion_retry_blocked/.test(sql)));
+ assert.ok(statements.every(sql=>!/^grant[^;]*(ingestion_manual_retries|rag_ingestion_retry_blocked)/.test(sql)));
 });
 
 test('migration runner rejects conflicting database URL aliases', () => {
@@ -165,6 +216,27 @@ test('migration runner grants an optional direct role read-only access to the ex
   const profileColumnGrant = statements.find((text) => /grant select \([\s\S]*profile_id[\s\S]*prompt_optimizer_model_profiles/i.test(text));
   assert.ok(profileColumnGrant);
   assert.doesNotMatch(profileColumnGrant, /credential_envelope/i);
+});
+
+test('auth role grants keep ACL and administrator flags operator-only and audit append-only', async () => {
+  const statements = [];
+  const client = fakeClient(async text => { statements.push(text); return { rows: [], rowCount: 0 }; });
+  await grantApplicationRole(client, 'rag_auth_app');
+  const sql = statements.join(';\n');
+  assert.match(sql, /grant select on table public\.rag_workspace_members, public\.rag_knowledge_members/i);
+  assert.match(sql, /grant insert \(id, issuer, subject, display_name\)[\s\S]*on table public\.rag_auth_principals/i);
+  assert.match(sql, /grant update \(display_name\) on table public\.rag_auth_principals/i);
+  assert.match(sql, /grant update \(revoked_at\) on table public\.rag_auth_sessions, public\.rag_auth_api_credentials/i);
+  assert.match(sql, /grant select on table public\.rag_auth_audit_events/i);
+  const auditInsert = statements.find(text => /grant insert[^;]*on table public\.rag_auth_audit_events/i.test(text));
+  assert.ok(auditInsert);
+  assert.doesNotMatch(auditInsert, /actor_database_role|details/);
+  assert.doesNotMatch(sql, /grant (?:all|update|delete)[^;]*on table public\.rag_auth_audit_events/i);
+  assert.ok(statements.some(text => /revoke all privileges \(id, issuer, subject, display_name, disabled, system_administrator, created_at\)/i.test(text)));
+  statements.length = 0;
+  await grantDirectReadonlyRole(client, 'rag_auth_readonly');
+  assert.ok(statements.some(text => /revoke all privileges on table[\s\S]*public\.rag_auth_login_transactions/i.test(text)));
+  assert.equal(statements.some(text => /grant[\s\S]*on table public\.rag_auth_/i.test(text)), false);
 });
 
 test('migration session leaves grants unchanged until a direct read-only role is configured', async () => {
@@ -366,6 +438,39 @@ test('checksum drift fails before migration SQL executes', async () => {
   assert.equal(calls.some((text) => /^begin$/i.test(text)), false);
 });
 
+test('the already applied 0038 source stays immutable and its later hardening is additive', async () => {
+  const migrations = await loadMigrations();
+  const legacy = migrations.find(migration => migration.version === '0038');
+  assert.equal(legacy.name, 'corpus_index_generations');
+  assert.equal(legacy.checksum, '92ae0f31f91985b4dff7005fad9b28a9d43f6812c44f6a7a19b5fbcd220067cc',
+    '0038 is already applied; snapshot changes belong in a later migration');
+  const upgrade = migrations.find(migration => migration.version === '0048');
+  assert.match(upgrade.sql, /create or replace function public\.rag_corpus_build_snapshot/);
+  assert.match(upgrade.sql, /prepared source configuration binding unavailable/);
+  assert.match(upgrade.sql, /prepared source configuration history changed/);
+});
+
+test('a database already at the original 0038 upgrades without rewriting its ledger or rerunning old SQL', async () => {
+  const migrations = await loadMigrations();
+  const ledger = migrations.filter(migration => migration.version <= '0038').map(migration => ({
+    version: migration.version, name: migration.name,
+    checksum: migration.version === '0038'
+      ? '92ae0f31f91985b4dff7005fad9b28a9d43f6812c44f6a7a19b5fbcd220067cc'
+      : migration.checksum,
+  }));
+  const statements = [];
+  const client = fakeClient(async (text, values) => {
+    statements.push({ text, values });
+    if (/select\s+version\s*,\s*name\s*,\s*checksum/i.test(text)) return { rows: ledger, rowCount: ledger.length };
+    return { rows: [], rowCount: 1 };
+  });
+  const summary = await applyMigrations(client, migrations);
+  assert.deepEqual(summary.skipped, ledger.map(row => row.version));
+  assert.deepEqual(summary.applied, migrations.filter(migration => migration.version > '0038').map(migration => migration.version));
+  assert.equal(statements.some(({ text }) => text === migrations.find(migration => migration.version === '0038').sql), false);
+  assert.equal(statements.some(({ text }) => /^(?:update|delete from)\s+(?:public\.)?rag_schema_migrations\b/i.test(text.trim())), false);
+});
+
 test('an applied migration cannot appear ahead of an unapplied predecessor', async () => {
   const migrations = migrationFixtures();
   const calls = [];
@@ -498,3 +603,28 @@ function sha256(value) {
 function fakeClient(query) {
   return { query };
 }
+
+test('0055–0057 commercial extension grants stay append-only on immutable tables and direct readonly revokes all 14 tables', async () => {
+  const statements = [];
+  const client = fakeClient(async sql => { statements.push(sql); return { rows: [], rowCount: 0 }; });
+
+  await grantDirectReadonlyRole(client, 'ro_user');
+  const roSql = statements.join('\n');
+  assert.match(roSql, /revoke all privileges on table[^;]*connector_source_acl_mappings[^;]*workspace_usage_ledger[^;]*source_lifecycle_receipts/i);
+  assert.equal(statements.some(s => /^grant[^;]*(workspace_usage_|connector_sync_|source_catalog)/i.test(s)), false);
+
+  statements.length = 0;
+  await grantConnectorSyncRole(client, 'conn_role');
+  assert.ok(statements.some(s => /grant select, insert on table public\.connector_sync_checkpoint_history/i.test(s)));
+  assert.equal(statements.some(s => /grant[^;]*(update|delete)[^;]*connector_sync_checkpoint_history/i.test(s)), false);
+
+  statements.length = 0;
+  await grantUsageQuotaRole(client, 'quota_role');
+  assert.ok(statements.some(s => /grant select, insert on table public\.workspace_usage_ledger/i.test(s)));
+  assert.equal(statements.some(s => /grant[^;]*(update|delete)[^;]*workspace_usage_ledger/i.test(s)), false);
+
+  statements.length = 0;
+  await grantSourceAuthorityRole(client, 'src_role');
+  assert.ok(statements.some(s => /grant select, insert on table public\.source_versions, public\.source_change_events, public\.source_lifecycle_receipts/i.test(s)));
+  assert.equal(statements.some(s => /grant[^;]*(update|delete)[^;]*(source_versions|source_lifecycle_receipts)/i.test(s)), false);
+});

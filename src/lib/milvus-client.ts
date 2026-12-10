@@ -2494,7 +2494,11 @@ function reindexScopeExpression(scope: RagRetrievalScope): string {
   return `tenant_id == ${JSON.stringify(scope.tenantId)} and corpus_id == ${JSON.stringify(scope.corpusId)} and trust_level in ${JSON.stringify(scope.allowedTrustLevels)}`;
 }
 
-const milvusInstances: Map<string, MilvusVectorStore> = new Map();
+const globalForMilvus = globalThis as unknown as {
+  __ragMilvusInstances?: Map<string, MilvusVectorStore>;
+};
+const milvusInstances: Map<string, MilvusVectorStore> =
+  globalForMilvus.__ragMilvusInstances ?? (globalForMilvus.__ragMilvusInstances = new Map());
 
 /**
  * 获取 Milvus 实例（按集合名称缓存，支持多集合并存）
@@ -2561,7 +2565,10 @@ const MODEL_DIMENSIONS: Record<string, number> = {
   'gte-large': 1024,
   'all-minilm': 384,
   'paraphrase-multilingual': 768,
-  'qwen3-embedding': 1024,
+  'qwen3-embedding': 4096,
+  'qwen3-embedding:8b': 4096,
+  'qwen3-embedding:4b': 2560,
+  'qwen3-embedding:0.6b': 1024,
   // SiliconFlow 云端模型
   'BAAI/bge-m3': 1024,
   'BAAI/bge-large-zh-v1.5': 1024,
@@ -2622,11 +2629,11 @@ export function selectModelByDimension(dimension: number): string {
   const modelsByDimension: Record<number, string[]> = {
     384: ['all-minilm'],
     768: ['nomic-embed-text', 'nomic-embed-text-v2-moe', 'paraphrase-multilingual', 'netease-youdao/bce-embedding-base_v1'],
-    1024: ['bge-m3', 'BAAI/bge-m3', 'bge-large', 'mxbai-embed-large', 'snowflake-arctic-embed', 'e5-large', 'gte-large', 'qwen3-embedding', 'Qwen/Qwen3-Embedding-0.6B'],
+    1024: ['bge-m3', 'BAAI/bge-m3', 'bge-large', 'mxbai-embed-large', 'snowflake-arctic-embed', 'e5-large', 'gte-large', 'qwen3-embedding:0.6b', 'Qwen/Qwen3-Embedding-0.6B'],
     1536: ['text-embedding-3-small', 'text-embedding-ada-002'],
-    2560: ['Qwen/Qwen3-Embedding-4B'],
+    2560: ['qwen3-embedding:4b', 'Qwen/Qwen3-Embedding-4B'],
     3072: ['text-embedding-3-large'],
-    4096: ['Qwen/Qwen3-Embedding-8B'],
+    4096: ['qwen3-embedding', 'Qwen/Qwen3-Embedding-8B'],
   };
 
   const candidates = modelsByDimension[dimension];

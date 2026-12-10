@@ -1,5 +1,7 @@
 'use client';
 
+import { ragAuthFetch as fetch } from '@/lib/security/auth-client';
+
 import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import { useRouter } from 'next/navigation';
 import * as d3 from 'd3';

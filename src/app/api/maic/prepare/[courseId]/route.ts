@@ -59,6 +59,12 @@ export async function GET(
         data: { course_id: courseId, message: '课程已就绪', progress: 1 },
       });
       emitter.close();
+    } else if (course?.status === 'failed' && !runner.isRunning(courseId)) {
+      emitter.emit({
+        type: 'prepare:error',
+        data: { course_id: courseId, error: course.error || '课程准备失败', message: course.error || '课程准备失败' },
+      });
+      emitter.close();
     }
 
     return { cleanup: unsubscribe };

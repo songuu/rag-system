@@ -6,7 +6,7 @@
  */
 'use client';
 
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { isSameModel } from '@/lib/model-selection';
 import type { DocumentChunkCounts } from '@/lib/documents/document-counts';
 
@@ -81,6 +81,17 @@ export default function SystemInfo({
   const [selectedLLM, setSelectedLLM] = useState(llmModel);
   const [selectedEmbedding, setSelectedEmbedding] = useState(embeddingModel);
   const [applyingModelChange, setApplyingModelChange] = useState(false);
+
+  useEffect(() => {
+    if (!showModelSelector) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape' && !applyingModelChange) {
+        setShowModelSelector(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [showModelSelector, applyingModelChange]);
   const [modelChangeError, setModelChangeError] = useState('');
   const [modelChangeProgress, setModelChangeProgress] = useState('');
 
@@ -265,7 +276,17 @@ export default function SystemInfo({
 
       {/* 模型选择模态框 */}
       {showModelSelector && (
-        <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50 p-4">
+        <div
+          className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50 p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label="选择模型"
+          onClick={(event) => {
+            if (event.target === event.currentTarget && !applyingModelChange) {
+              setShowModelSelector(false);
+            }
+          }}
+        >
           <div className="bg-white rounded-xl shadow-2xl max-w-2xl w-full max-h-[90vh] overflow-hidden flex flex-col">
             {/* 标题 */}
             <div className="px-6 py-4 border-b flex items-center justify-between">
@@ -273,6 +294,7 @@ export default function SystemInfo({
               <button
                 onClick={() => setShowModelSelector(false)}
                 disabled={applyingModelChange}
+                aria-label="关闭模型选择弹窗"
                 className="text-gray-400 hover:text-gray-600 transition-colors"
               >
                 <svg className="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">

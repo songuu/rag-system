@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import { registerHooks } from 'node:module';
 import test from 'node:test';
 
@@ -240,10 +242,12 @@ test('readiness requires the current migration ledger entry and every runtime ta
     connected: true,
     schemaReady: true,
   });
-  assert.equal(calls[0].values[0], '0026');
+  assert.equal(calls[0].values[0], '0048');
   assert.match(calls[0].values[1], /^[0-9a-f]{64}$/);
+  assert.equal(calls[0].values[1], createHash('sha256').update(readFileSync(new URL('../../../db/postgres/migrations/0048_corpus_snapshot_manifest_cache.sql', import.meta.url))).digest('hex'));
   assert.deepEqual(calls[0].values.slice(2), ['tenant-a', 'corpus-a']);
   for (const relation of [
+    'rag_read_corpus_candidate_filter_documents',
     'rag_schema_migrations',
     'tenants',
     'corpora',
@@ -270,10 +274,20 @@ test('readiness requires the current migration ledger entry and every runtime ta
     'document_publication_assets', 'document_publication_asset_chunks', 'elasticsearch_publication_operations',
     'document_publication_provider_seals',
     'document_publication_prior_assets', 'document_publication_receipts',
+    'rag_auth_principals', 'rag_workspace_members', 'rag_knowledge_members',
+    'rag_auth_login_transactions', 'rag_auth_sessions', 'rag_auth_api_credentials', 'rag_auth_audit_events',
+    'knowledge_base_config_heads', 'knowledge_base_config_revisions', 'knowledge_base_config_audit_events',
+    'ingestion_uploads', 'ingestion_upload_chunks', 'ingestion_jobs', 'corpus_build_requests', 'corpus_build_members',
+    'corpus_shard_attempts', 'corpus_shard_intents',
+    'corpus_provider_operations', 'corpus_provider_steps', 'corpus_provider_observations',
+    'corpus_trusted_seal_attempts', 'corpus_provider_trusted_seals', 'corpus_trusted_seal_events',
+    'corpus_publication_heads','corpus_publication_operations','corpus_publication_roots',
+    'corpus_publication_root_members','corpus_publication_root_shards','corpus_publication_reader_pins',
+    'corpus_candidate_reader_pins',
   ]) {
     assert.match(calls[0].text, new RegExp(`public\\.${relation}`));
   }
-  for (const fn of ['rag_publication_control', 'rag_stage_publication_asset',
+  for (const fn of ['rag_read_corpus_candidate_view','rag_acquire_corpus_candidate_reader_pin','rag_read_corpus_candidate_reader_pin','rag_finish_corpus_candidate_reader_pin','rag_read_corpus_candidate_chunks','rag_assert_corpus_candidate_snapshot','rag_corpus_candidate_view','rag_corpus_candidate_reader_pin_receipt','rag_keep_corpus_candidate_reader_pin','rag_corpus_provider_dispatch','rag_read_corpus_provider_dispatch','rag_read_corpus_prepared_feed','rag_assert_corpus_feed_headers','rag_keep_publication_catalog_identity','rag_read_publication_catalog_page','rag_lock_ingestion_authorization', 'rag_knowledge_config_has_publications', 'rag_lock_knowledge_config', 'rag_publication_control', 'rag_stage_publication_asset',
     'rag_read_staged_publication_asset', 'rag_elasticsearch_publication_operation', 'rag_read_publication_view', 'rag_read_publication_source', 'rag_record_publication_seal', 'rag_publish_document_generation']) {
     assert.match(calls[0].text, new RegExp(`public\\.${fn}`));
   }

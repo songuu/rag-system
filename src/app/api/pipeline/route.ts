@@ -9,6 +9,7 @@ import {
   DataSourceType 
 } from '@/lib/document-pipeline';
 import { getMilvusConnectionConfig } from '@/lib/milvus-config';
+import { hydrateEmbeddingIndex } from '@/lib/embedding-index-persistence';
 import {
   REQUEST_LIMITS,
   RequestValidationError,
@@ -149,7 +150,8 @@ export async function POST(request: NextRequest) {
     if (PIPELINE_INGEST_ACTIONS.has(action)) {
       // Do not let an enabled unified mode silently write through the legacy
       // pipeline while its trusted production publisher is not installed.
-      if (resolvePublicationIngestMode() === 'active') throw new PublicationIngestUnavailableError();
+        if (resolvePublicationIngestMode() === 'active') throw new PublicationIngestUnavailableError();
+      await hydrateEmbeddingIndex();
       ingestLease = beginVectorIngest({
         operationId: requestId,
         collectionName: getMilvusConfig().collectionName,
@@ -556,7 +558,8 @@ async function handleFileUpload(request: NextRequest, requestId: string) {
       requestedCorpusId: request.headers.get('x-rag-corpus-id') || undefined,
       requestIdFactory: () => requestId,
     });
-    if (resolvePublicationIngestMode() === 'active') throw new PublicationIngestUnavailableError();
+      if (resolvePublicationIngestMode() === 'active') throw new PublicationIngestUnavailableError();
+      await hydrateEmbeddingIndex();
     if (isVectorBackendDisabled()) {
       throw new RequestValidationError(
         VECTOR_BACKEND_DISABLED_CODE,
@@ -751,6 +754,7 @@ export async function GET(request: NextRequest) {
     }
     switch (action) {
       case 'info': {
+        await hydrateEmbeddingIndex();
         return NextResponse.json({
           success: true,
           pipeline: {

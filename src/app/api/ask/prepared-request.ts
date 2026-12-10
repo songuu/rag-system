@@ -19,6 +19,14 @@ export function resolveAskRequestId(request: NextRequest): string {
     ? supplied : crypto.randomUUID();
 }
 
+export function assertLegacyDurableActorAccess(security: RagSecurityContext, status: 410 | 422 = 422): void {
+  // Legacy checkpoint locators are corpus-scoped and cannot authorize the
+  // owner of an explicitly supplied thread. Do not reopen them for OIDC users.
+  if (security.accessMode === 'oidc') {
+    throw new RequestValidationError('OIDC_DURABLE_UNSUPPORTED', 'Durable ask is unavailable for this authentication mode.', status);
+  }
+}
+
 export async function prepareAskRequest(request: NextRequest, requestId: string): Promise<PreparedAskRequest> {
   throwIfRagRequestAborted(request.signal);
   const body = await readJsonObjectWithLimit(request, REQUEST_LIMITS.askJsonBytes);
@@ -29,6 +37,7 @@ export async function prepareAskRequest(request: NextRequest, requestId: string)
     requestedCorpusId: input.requestedCorpusId,
     requestIdFactory: () => requestId,
   });
+  if (input.executionMode === 'durable') assertLegacyDurableActorAccess(securityContext);
   throwIfRagRequestAborted(request.signal);
   const suppliedPartition = request.headers.get('x-rag-conversation-partition');
   if (input.conversationHistory.length > 0 || suppliedPartition !== null) {

@@ -27,6 +27,15 @@ export interface RagCitationPreview {
   content: string;
   contentTruncated: boolean;
   relations?: Array<{ source: string; predicate: string; target: string; fact: string }>;
+  pageImage?: RagCitationPageImage;
+}
+
+export interface RagCitationPageImage {
+  pageNumber: number;
+  width: number;
+  height: number;
+  dataUrl: string;
+  boxes: Array<{left: number; top: number; width: number; height: number}>;
 }
 
 export interface RagCitationPartition {

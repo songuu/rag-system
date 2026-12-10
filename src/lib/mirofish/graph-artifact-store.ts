@@ -477,7 +477,8 @@ export class FileMiroFishGraphArtifactStore implements MiroFishGraphArtifactStor
       now?: () => number;
     } = {}
   ) {
-    this.rootDir = path.resolve(rootDir);
+    // Runtime storage must not make the compiler package neighboring workspace data.
+    this.rootDir = path.resolve(/*turbopackIgnore: true*/ rootDir);
     this.maxFileBytes = options.maxFileBytes ?? MIROFISH_GRAPH_ARTIFACT_LIMITS.maxFileBytes;
     this.maxArtifacts = options.maxArtifacts
       ?? MIROFISH_GRAPH_ARTIFACT_LIMITS.defaultMaxArtifacts;

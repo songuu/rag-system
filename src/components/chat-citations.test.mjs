@@ -37,7 +37,18 @@ function loadComponent(fetchImpl) {
     fetch: fetchImpl,
     require(name) {
       if (name === 'react' || name === 'react/jsx-runtime') return require(name);
+      // This fixture exercises preview UI; transport CSRF has its own tests.
+      if (name === '@/lib/security/auth-client') return { ragAuthFetch: fetchImpl };
       if (name === '@/components/AnswerProcessingPanel') return { default: () => null, __esModule: true };
+      if (name === '@/lib/rag/citations/page-preview-contract' || name === '@/components/citations/CitationPagePreview') {
+        const isPage=name.endsWith('/CitationPagePreview');
+        const file=isPage?'./citations/CitationPagePreview.tsx':'../lib/rag/citations/page-preview-contract.ts';
+        const loaded={exports:{}};
+        vm.runInNewContext(compile(readFileSync(new URL(file,import.meta.url),'utf8'),file),{
+          module:loaded,exports:loaded.exports,require,
+        });
+        return loaded.exports;
+      }
       if (name === '@/lib/rag/citations/reference-parser') {
         const parser = { exports: {} };
         vm.runInNewContext(compile(readFileSync(new URL('../lib/rag/citations/reference-parser.ts', import.meta.url), 'utf8'), 'reference-parser.ts'), {
@@ -170,6 +181,26 @@ test('preview failure exposes an accessible error and never falls back to cached
   }, async () => response({ success: false, error: 'secret-internal-error' }, 403));
 });
 
+test('authorized raster preview renders proportional block highlights and disappears on close', async () => {
+  const pageImage={pageNumber:2,width:600,height:800,dataUrl:'data:image/png;base64,aGVsbG8=',boxes:[{left:0.1,top:0.1,width:0.4,height:0.05}]};
+  await withRenderer(async ui=>{
+    await ui.render();await ui.click(button(1));
+    const image=ui.container.querySelector('figure img');assert.ok(image);
+    assert.equal(image.getAttribute('src'),pageImage.dataUrl);
+    const box=ui.container.querySelector('[data-citation-region]');
+    assert.equal(box.style.left,'10%');assert.equal(box.style.top,'10%');assert.equal(box.style.width,'40%');assert.equal(box.style.height,'5%');
+    assert.match(ui.container.querySelector('figcaption').textContent,/解析块范围/);
+    assert.equal(ui.container.querySelectorAll('iframe,object,embed,a[href]').length,0);
+    await ui.click('button[aria-label="关闭原文"]');assert.equal(ui.container.querySelector('img'),null);
+  },async()=>response({success:true,content:'已验证原文',pageImage}));
+  for(const dataUrl of ['https://private.example/page','data:image/svg+xml;base64,aGVsbG8=']) {
+    await withRenderer(async ui=>{
+      await ui.render();await ui.click(button(1));
+      assert.equal(ui.container.querySelector('img'),null);assert.ok(ui.container.querySelector('[role="alert"]'));
+    },async()=>response({success:true,content:'text',pageImage:{...pageImage,dataUrl}}));
+  }
+});
+
 test('expired handles and stale account partitions are not actionable', async () => {
   await withRenderer(async ui => {
     await ui.render(baseMessage, { citationPartition: 'b'.repeat(64) });
@@ -235,6 +266,7 @@ function loadHomePage(fetchImpl, dbManager, messageProps, onSystemInfo) {
     get window() { return globalThis.window; }, get document() { return globalThis.document; },
     require(name) {
       if (name === 'react' || name === 'react/jsx-runtime') return require(name);
+      if (name === '@/lib/security/auth-client') return { ragAuthFetch: fetchImpl };
       if (name === 'next/link') return { default: props => React.createElement('a', { href: props.href }, props.children), __esModule: true };
       if (name === '@/lib/indexeddb') return { ...storage.exports, dbManager: Object.assign(storage.exports.dbManager, dbManager) };
       if (name === '@/lib/documents/document-counts') {

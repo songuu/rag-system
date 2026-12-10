@@ -59,6 +59,11 @@ const ARTICLE_CONFIG: Record<string, { category: string; icon: string; descripti
     icon: '🔗',
     description: '当前 rag-system 的查询与写入架构、Kernel/Policy/Lane 实践，以及 LangChain、LangGraph、LangSmith 的真实运行边界',
   },
+  'LANGSMITH_LATEST_GUIDE.md': {
+    category: '系统能力',
+    icon: '🔭',
+    description: 'LangSmith 最新追踪、可观测性与 RAG 工作流监控指南',
+  },
   'MILVUS_CONFIG_GUIDE.md': {
     category: '配置部署',
     icon: '🗄️',

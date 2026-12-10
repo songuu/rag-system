@@ -6,6 +6,11 @@ import { matchesDocumentSourceFileType, type DocumentFileType } from './document
 import { buildPublicationCollectionSchema, createPublicationViewItem, MilvusPublicationGenerationAdapter } from './milvus-publication-generation';
 import { assertPublicationViewCurrent, readPublicationView, type PublicationView, type PublishedDocumentView } from './publication-view';
 import { settlePublicationReads } from './publication-parallel-reads';
+import { parsePublicationRetrievalPolicy, rankConfiguredPublicationCandidates, rankConfiguredPublicationCandidateStages, PublicationLexicalProfileUnavailableError, type PublicationRetrievalPolicy, type PublicationRank } from './publication-retrieval-policy';
+import {parsePublicationMetadataFilter,matchesPublicationMetadataFilter,type PublicationMetadataFilter} from './publication-metadata-filter';
+import type { MetadataField } from '../knowledge/config-schema';
+import { withPublicationReaderPin } from './publication-resource-lease';
+import { bindPublicationCandidateStageVersions } from './publication-candidate-stages';
 
 type ElasticsearchSearchClient = Parameters<typeof searchGenerationDocuments>[0]['client'];
 type ElasticsearchClient = ElasticsearchSearchClient & {
@@ -18,9 +23,14 @@ type RetrievalInput = {
   scope: RagRetrievalScope;
   query: string;
   topK: number;
+  /** Trusted server option: expose a bounded fusion pool before final reranking. */
+  rankingLimit?: number;
   strategy?: 'semantic' | 'keyword' | 'hybrid';
+  retrievalPolicy?: PublicationRetrievalPolicy;
   documentId?: string;
   fileType?: DocumentFileType;
+  metadataFilter?: PublicationMetadataFilter;
+  metadataFields?:readonly MetadataField[];
   pg: PostgresQueryClient;
   elasticsearch: ElasticsearchClient;
   milvus: MilvusReadClient;
@@ -45,6 +55,7 @@ const INDEX_TARGET_OPTIONS = { allow_no_indices: false, ignore_unavailable: fals
  * deployment capability checks establish those separate guarantees.
  */
 export async function retrievePublicationDocument(input: RetrievalInput & { documentId: string }) {
+  input=normalizeMetadataInput(input);
   validateRequest(input);
   if (typeof input.documentId !== 'string' || !input.documentId.trim()
     || input.documentId !== input.documentId.trim()) throw new Error('Invalid publication retrieval request.');
@@ -54,13 +65,15 @@ export async function retrievePublicationDocument(input: RetrievalInput & { docu
   const options = { ...input, scope };
   const document = view.documents.find(item => item.documentId === input.documentId);
   if (!document) throw new Error('Publication document is unavailable.');
-  const selected = selectDocument(scope, document, input.fileType);
-  const result = selected ? await retrieveOne(options, selected,
-    () => input.embedding(selected.embedding, input.query, input.signal))
-    : { documentId: document.documentId, generation: document.generation, dense: [], lexical: [] };
-  await assertPublicationViewCurrent(view, scope, input.pg);
-  assertNotAborted(input.signal);
-  return { viewDigest: view.digest, ...result, productionAuthorized: false as const };
+  const selected = selectDocument(scope, document, input.fileType,input.metadataFilter,input.metadataFields);
+  return withPublicationReaderPin({scope,view,pg:input.pg,signal:input.signal}, async () => {
+    const result = selected ? await retrieveOne(options, selected,
+      () => input.embedding(selected.embedding, input.query, input.signal))
+      : { documentId: document.documentId, generation: document.generation, dense: [], lexical: [] };
+    await assertPublicationViewCurrent(view, scope, input.pg);
+    assertNotAborted(input.signal);
+    return { viewDigest: view.digest, ...result, productionAuthorized: false as const };
+  });
 }
 
 /**
@@ -69,6 +82,7 @@ export async function retrievePublicationDocument(input: RetrievalInput & { docu
  * Only comparable cosine scores may be merged across collections.
  */
 export async function retrievePublicationCorpus(input: RetrievalInput, onIssuedView?: (view: PublicationView) => void) {
+  input=normalizeMetadataInput(input);
   validateRequest(input);
   assertNotAborted(input.signal);
   const view = await readPublicationView(input.scope, input.pg);
@@ -84,6 +98,7 @@ export async function retrievePublicationCorpus(input: RetrievalInput, onIssuedV
  * silently switching publications between the first and subsequent queries.
  */
 export async function openPublicationRetriever(input: Omit<RetrievalInput, 'query' | 'topK' | 'signal'>) {
+  input=normalizeMetadataInput(input);
   const deadline = performance.now() + FOLLOWUP_BUDGET_MS;
   const view = await withinDeadline(readPublicationView(input.scope, input.pg), deadline);
   const scope = scopeFromView(view);
@@ -123,19 +138,28 @@ function scopeFromView(view: PublicationView): RagRetrievalScope {
 }
 
 async function retrieveCorpusWithView(input: RetrievalInput, view: PublicationView) {
-  const vectors = new Map<string, Promise<number[]>>();
   const selected = view.documents.filter(document => !input.documentId || document.documentId === input.documentId)
-    .map(document => selectDocument(input.scope, document, input.fileType))
+    .map(document => selectDocument(input.scope, document, input.fileType,input.metadataFilter,input.metadataFields))
     .filter((document): document is PublishedDocumentView => document !== undefined);
-  const strategy = input.strategy ?? 'hybrid';
-  if (selected.length > 1 && strategy !== 'keyword'
+  if (selected.length > 1 && (input.strategy ?? 'hybrid') !== 'keyword'
     && selected.some(item => JSON.stringify(item.embedding) !== JSON.stringify(selected[0].embedding))) {
     throw new Error('Publication corpus scores are incomparable across these documents.');
   }
+  return withPublicationReaderPin({scope:input.scope,view,pg:input.pg,signal:input.signal},
+    () => retrievePinnedCorpus(input,view,selected));
+}
+
+async function retrievePinnedCorpus(input: RetrievalInput, view: PublicationView, selected: PublishedDocumentView[]) {
+  const finalTopK = input.topK;
+  const policy = input.retrievalPolicy ? parsePublicationRetrievalPolicy(input.retrievalPolicy, finalTopK) : undefined;
+  input = { ...input, ...(policy ? { retrievalPolicy: policy } : {}) };
+  const vectors = new Map<string, Promise<number[]>>();
+  const strategy = input.strategy ?? 'hybrid';
   const sharedElasticsearchFence = selected.length > 1;
   // One outer interval covers every document and the global lexical query.
   // Checks performed inside concurrent workers cannot establish this ordering.
-  if (sharedElasticsearchFence) await assertElasticsearchIdentities(input.elasticsearch, selected);
+  const activeLexicalProfile = strategy === 'semantic' ? undefined : policy?.lexicalProfile;
+  if (sharedElasticsearchFence) await assertElasticsearchIdentities(input.elasticsearch, selected, activeLexicalProfile);
   assertNotAborted(input.signal);
   const results: Array<Awaited<ReturnType<typeof retrieveOne>>> = new Array(selected.length);
   let next = 0;
@@ -161,7 +185,7 @@ async function retrieveCorpusWithView(input: RetrievalInput, view: PublicationVi
     } finally {
       // allSettled above retains every started RPC, including failures and
       // non-cooperative cancellation, until this final physical check can run.
-      if (sharedElasticsearchFence) await assertElasticsearchIdentities(input.elasticsearch, selected);
+      if (sharedElasticsearchFence) await assertElasticsearchIdentities(input.elasticsearch, selected, activeLexicalProfile);
     }
   })();
   assertNotAborted(input.signal);
@@ -169,15 +193,20 @@ async function retrieveCorpusWithView(input: RetrievalInput, view: PublicationVi
     hit.document.document_id === result.documentId && hit.document.publication_generation === result.generation);
   await assertPublicationViewCurrent(view, input.scope, input.pg);
   assertNotAborted(input.signal);
-  return { viewDigest: view.digest, candidateDepthPerDocument: input.topK,
-    ranking: rankPublicationCandidates(results, input.topK, strategy, globalLexical), documents: results,
+  const ranked = policy ? rankConfiguredPublicationCandidateStages(results, finalTopK, strategy, globalLexical, policy, input.rankingLimit)
+    : { ranking: rankPublicationCandidates(results, finalTopK, strategy, globalLexical, policy, input.rankingLimit), candidateStages: undefined };
+  return { viewDigest: view.digest, candidateDepthPerDocument: policy ? Math.max(policy.denseCandidateK, policy.lexicalCandidateK) : input.topK,
+    ...(policy ? { retrievalPolicy: policy } : {}),
+    ...ranked, candidateStages: ranked.candidateStages ? bindPublicationCandidateStageVersions(ranked.candidateStages, selected) : undefined, documents: results,
     productionAuthorized: false as const };
 }
 
 function selectDocument(scope: RagRetrievalScope, document: PublishedDocumentView,
-  fileType: DocumentFileType | undefined): PublishedDocumentView | undefined {
-  if (!fileType) return document;
-  const allowed = new Set(document.searchSources.filter(item => matchesDocumentSourceFileType(item.source, fileType))
+  fileType: DocumentFileType | undefined,metadataFilter:PublicationMetadataFilter=[],metadataFields:readonly MetadataField[]=[]): PublishedDocumentView | undefined {
+  if (!fileType&&!metadataFilter.length) return document;
+  const byId=new Map(document.sourceChunks.map(chunk=>[chunk.id,chunk]));
+  const allowed = new Set(document.searchSources.filter(item => (!fileType||matchesDocumentSourceFileType(item.source, fileType))
+    &&matchesPublicationMetadataFilter(document,byId.get(item.chunkId)??{},metadataFilter,metadataFields))
     .map(item => item.chunkId));
   if (!allowed.size) return undefined;
   const chunks = document.milvus.chunks.filter(item => allowed.has(item.id));
@@ -187,10 +216,15 @@ function selectDocument(scope: RagRetrievalScope, document: PublishedDocumentVie
     elasticsearch: { ...document.elasticsearch, chunks: lexical } };
 }
 
+function normalizeMetadataInput<T extends {metadataFilter?:PublicationMetadataFilter;metadataFields?:readonly MetadataField[]}>(input:T):T {
+  return input.metadataFilter===undefined?input:{...input,metadataFilter:parsePublicationMetadataFilter(input.metadataFilter,input.metadataFields)};
+}
+
 async function retrieveOne(input: RetrievalInput, document: PublishedDocumentView, getVector: () => Promise<number[]>,
   skipLexical = false, sharedElasticsearchFence = false) {
+  const activeLexicalProfile = input.strategy === 'semantic' ? undefined : input.retrievalPolicy?.lexicalProfile;
   await settlePublicationReads([
-    () => sharedElasticsearchFence ? Promise.resolve() : assertElasticsearchIdentity(input.elasticsearch, document),
+    () => sharedElasticsearchFence ? Promise.resolve() : assertElasticsearchIdentity(input.elasticsearch, document, activeLexicalProfile),
     () => assertMilvusPublicationIdentity(input.milvus, document),
   ]);
   assertNotAborted(input.signal);
@@ -199,17 +233,17 @@ async function retrieveOne(input: RetrievalInput, document: PublishedDocumentVie
     const vector = await getVector();
     assertNotAborted(input.signal);
     const milvusAdapter = new MilvusPublicationGenerationAdapter(input.milvus, document.collection, document.embedding.dimension);
-    return milvusAdapter.search(input.scope, [document.milvus], vector, input.topK);
+    return milvusAdapter.search(input.scope, [document.milvus], vector, input.retrievalPolicy?.denseCandidateK ?? input.topK);
   };
   const [dense, lexical] = await settlePublicationReads([
     () => strategy === 'keyword' ? Promise.resolve([]) : retrieveDense(),
     () => strategy === 'semantic' || skipLexical ? Promise.resolve([]) : searchGenerationDocuments({ client: input.elasticsearch,
       indexName: document.indexName, scope: input.scope, pairs: [document.elasticsearch], query: input.query,
-      topK: input.topK, signal: input.signal }),
+      topK: input.retrievalPolicy?.lexicalCandidateK ?? input.topK, signal: input.signal, lexicalProfile: input.retrievalPolicy?.lexicalProfile }),
   ]);
   assertNotAborted(input.signal);
   await settlePublicationReads([
-    () => sharedElasticsearchFence ? Promise.resolve() : assertElasticsearchIdentity(input.elasticsearch, document),
+    () => sharedElasticsearchFence ? Promise.resolve() : assertElasticsearchIdentity(input.elasticsearch, document, activeLexicalProfile),
     () => assertMilvusPublicationIdentity(input.milvus, document),
   ]);
   assertNotAborted(input.signal);
@@ -266,7 +300,8 @@ async function searchPublicationIndexes(input: RetrievalInput, documents: Publis
     return response;
   } };
   const hits = await searchGenerationDocuments({ client, indexName: documents[0].indexName, scope: input.scope,
-    pairs: documents.map(item => item.elasticsearch), query: input.query, topK: input.topK, signal: input.signal });
+    pairs: documents.map(item => item.elasticsearch), query: input.query, topK: input.retrievalPolicy?.lexicalCandidateK ?? input.topK,
+    signal: input.signal, lexicalProfile: input.retrievalPolicy?.lexicalProfile });
   assertNotAborted(input.signal);
   return hits;
 }
@@ -274,10 +309,14 @@ async function searchPublicationIndexes(input: RetrievalInput, documents: Publis
 /** COSINE scores are comparable only after callers verify a common embedding space. */
 export function rankPublicationCandidates(
   results: readonly { documentId: string; generation: string;
-    dense: readonly { id: string; score?: number }[]; lexical: readonly { document: { chunk_id: string } }[] }[],
+    dense: readonly { id: string; score?: number }[]; lexical: readonly { score?: number; document: { chunk_id: string } }[] }[],
   topK: number, strategy: NonNullable<RetrievalInput['strategy']> = 'hybrid',
-  globalLexical?: readonly { document: { document_id: string; publication_generation: string; chunk_id: string } }[]
-) {
+  globalLexical?: readonly { score?: number; document: { document_id: string; publication_generation: string; chunk_id: string } }[],
+  policy?: PublicationRetrievalPolicy, selectionLimit = topK
+): PublicationRank[] {
+  if (!Number.isSafeInteger(selectionLimit) || selectionLimit < topK || selectionLimit > MAX_SEARCH_HITS) throw new Error('Invalid publication ranking limit.');
+  if (!policy && selectionLimit !== topK) throw new Error('Publication ranking pool requires an explicit retrieval policy.');
+  if (policy) return rankConfiguredPublicationCandidates(results, topK, strategy, globalLexical, policy, selectionLimit);
   if (!Number.isSafeInteger(topK) || topK < 1 || topK > MAX_SEARCH_HITS) throw new Error('Invalid publication retrieval limit.');
   if (results.length > 1 && strategy === 'semantic') {
     const candidates = results.flatMap(document => document.dense.map(item => {
@@ -335,6 +374,9 @@ export function rankPublicationCandidates(
 }
 
 function validateRequest(input: RetrievalInput): void {
+  if (input.rankingLimit !== undefined && (!input.retrievalPolicy || !Number.isSafeInteger(input.rankingLimit)
+    || input.rankingLimit < input.topK || input.rankingLimit > MAX_SEARCH_HITS)) throw new Error('Invalid publication ranking limit.');
+  if (input.retrievalPolicy !== undefined) parsePublicationRetrievalPolicy(input.retrievalPolicy, input.topK);
   if (typeof input.query !== 'string' || !input.query.trim()
     || Buffer.byteLength(input.query, 'utf8') > MAX_QUERY_BYTES
     || !Number.isSafeInteger(input.topK) || input.topK < 1 || input.topK > MAX_SEARCH_HITS
@@ -345,17 +387,17 @@ function validateRequest(input: RetrievalInput): void {
     || typeof input.embedding !== 'function') throw new Error('Invalid publication retrieval request.');
 }
 
-async function assertElasticsearchIdentity(client: ElasticsearchClient, document: PublishedDocumentView): Promise<void> {
+async function assertElasticsearchIdentity(client: ElasticsearchClient, document: PublishedDocumentView, profile?: PublicationRetrievalPolicy['lexicalProfile']): Promise<void> {
   const response = record(body(await client.indices.get({ index: document.indexName, allow_no_indices: false,
     ignore_unavailable: false, expand_wildcards: 'none' })));
   if (Object.keys(response).length !== 1 || !Object.hasOwn(response, document.indexName)) {
     throw new Error('Elasticsearch publication index identity is ambiguous.');
   }
-  assertElasticsearchIndexEntry(response[document.indexName], document);
+  assertElasticsearchIndexEntry(response[document.indexName], document, profile);
 }
 
 /** Validate the exact concrete index set before and after the whole corpus read. */
-async function assertElasticsearchIdentities(client: ElasticsearchClient, documents: readonly PublishedDocumentView[]): Promise<void> {
+async function assertElasticsearchIdentities(client: ElasticsearchClient, documents: readonly PublishedDocumentView[], profile?: PublicationRetrievalPolicy['lexicalProfile']): Promise<void> {
   const names = documents.map(document => document.indexName);
   if (!names.length || new Set(names).size !== names.length) throw new Error('Publication index identity is ambiguous.');
   const batches: PublishedDocumentView[][] = [];
@@ -374,7 +416,7 @@ async function assertElasticsearchIdentities(client: ElasticsearchClient, docume
   if (batch.length) batches.push(batch);
   // A failed batch cannot release a leased client while a sibling is still
   // reading, and no retrieval begins until every pre-fence batch has settled.
-  await settlePublicationReads(batches.map(items => () => assertElasticsearchIdentityBatch(client, items)));
+  await settlePublicationReads(batches.map(items => () => assertElasticsearchIdentityBatch(client, items, profile)));
 }
 
 function indexRequestTargetBytes(names: readonly string[], suffix: string, query: Record<string, string | boolean>): number {
@@ -382,7 +424,7 @@ function indexRequestTargetBytes(names: readonly string[], suffix: string, query
   return Buffer.byteLength(`/${encodeURIComponent(names.join(','))}${suffix}?${parameters}`, 'utf8');
 }
 
-async function assertElasticsearchIdentityBatch(client: ElasticsearchClient, documents: readonly PublishedDocumentView[]): Promise<void> {
+async function assertElasticsearchIdentityBatch(client: ElasticsearchClient, documents: readonly PublishedDocumentView[], profile?: PublicationRetrievalPolicy['lexicalProfile']): Promise<void> {
   const names = documents.map(document => document.indexName);
   const response = record(body(await client.indices.get({ index: names, ...INDEX_TARGET_OPTIONS })));
   // Exact key equality rejects partial responses, alias expansion and extra
@@ -390,11 +432,16 @@ async function assertElasticsearchIdentityBatch(client: ElasticsearchClient, doc
   if (Object.keys(response).length !== names.length || names.some(name => !Object.hasOwn(response, name))) {
     throw new Error('Elasticsearch publication index identity is not concrete.');
   }
-  for (const document of documents) assertElasticsearchIndexEntry(response[document.indexName], document);
+  for (const document of documents) assertElasticsearchIndexEntry(response[document.indexName], document, profile);
 }
 
-function assertElasticsearchIndexEntry(value: unknown, document: PublishedDocumentView): void {
+function assertElasticsearchIndexEntry(value: unknown, document: PublishedDocumentView, profile?: PublicationRetrievalPolicy['lexicalProfile']): void {
   const entry = record(value);
+  if (profile === 'cjk-smartcn') {
+    const content = record(record(record(entry.mappings).properties ?? {}).content ?? {});
+    const zh = record(record(content.fields ?? {}).zh ?? {});
+    if (zh.analyzer !== 'smartcn' || zh.search_analyzer !== 'smartcn') throw new PublicationLexicalProfileUnavailableError();
+  }
   const aliases = record(entry.aliases);
   const metadata = record(record(entry.mappings)._meta);
   const settings = record(record(entry.settings).index);

@@ -5,17 +5,27 @@ import { createProviderAdmissionFetch, type ProviderPriority } from '../models/p
 import { createRetrievalScope, type RagRetrievalScope } from '../security/retrieval-scope';
 import { settlePublicationReads } from './publication-parallel-reads';
 import { createPublicationQueryVectorCache } from './publication-query-vector-cache';
+import { validateEmbeddingModelSelection } from '../security/request-validation';
 
 const MODEL_PREFIX = 'rag-publication-';
 const NUM_CTX = 8192;
 const TIMEOUT_MS = 30_000;
 const SCHEMA = 'milvus-publication/v1';
 type Config = { model: string; revision: string; dimension: number; indexSchema: string };
-type Input = { model?: string; revision?: string; dimension?: number; signal?: AbortSignal; scope?: RagRetrievalScope };
+type Input = { model?: string; revision?: string; dimension?: number; signal?: AbortSignal; scope?: RagRetrievalScope;
+  /** Knowledge administrators may observe prepared identities, never create models. */
+  allowAliasCreation?: false;
+  /** Active knowledge configurations cannot borrow arbitrary historical alias authorization. */
+  authorizeConfiguredSource?: true };
 const cacheGlobal = globalThis as typeof globalThis & {
   __ragPublicationQueryVectorsV1?: ReturnType<typeof createPublicationQueryVectorCache>;
 };
 const queryVectors = cacheGlobal.__ragPublicationQueryVectorsV1 ??= createPublicationQueryVectorCache();
+
+export class PublicationEmbeddingAliasUnavailableError extends Error {
+  readonly code = 'PUBLICATION_EMBEDDING_ALIAS_UNAVAILABLE';
+  constructor() { super('Publication embedding alias must be prepared by a model administrator.'); this.name = 'PublicationEmbeddingAliasUnavailableError'; }
+}
 
 /**
  * The local model administrator is trusted, as are the database/backend
@@ -27,26 +37,47 @@ export async function resolvePublicationEmbedding(input: Input = {}) {
   const scope = input.scope ? createRetrievalScope(input.scope) : undefined;
   if (scope && !scope.enforceIsolation) throw new Error('Publication query cache requires an isolated server scope.');
   const summary = getEmbeddingConfigSummary();
+  const configuredSource = input.authorizeConfiguredSource === true ? validateEmbeddingModelSelection(summary.model) : undefined;
   if (summary.provider !== 'ollama') throw new Error('Publication embedding requires local Ollama.');
   const base = localEndpoint(summary.baseUrl);
   const dimension = input.dimension ?? summary.dimension;
   if (!Number.isSafeInteger(dimension) || dimension < 1 || dimension > 65536) throw new Error('Invalid publication embedding dimension.');
+  if (configuredSource !== undefined && dimension !== summary.dimension) throw new Error('Publication embedding dimension differs from the configured source.');
   const originalModel = input.model ?? summary.model;
   if (typeof originalModel !== 'string' || !originalModel.trim() || originalModel.length > 256 || originalModel !== originalModel.trim()) {
     throw new Error('Invalid publication embedding model.');
   }
   const requestedAlias = /^rag-publication-([a-f0-9]{64})(?::latest)?$/.exec(originalModel);
   if (input.revision && !requestedAlias) throw new Error('Published embedding model must use a content-addressed alias.');
+  if (configuredSource !== undefined && (!requestedAlias || !input.revision)) {
+    throw new Error('Configured source authorization requires an immutable publication alias and revision.');
+  }
+  const verifyConfiguredSelection = () => {
+    if (configuredSource === undefined) return;
+    const current = getEmbeddingConfigSummary();
+    const selected = validateEmbeddingModelSelection(current.model);
+    if (selected !== configuredSource || current.provider !== 'ollama' || current.dimension !== dimension
+      || localEndpoint(current.baseUrl).href !== base.href) throw new Error('Configured publication embedding source changed.');
+  };
+  verifyConfiguredSelection();
   const readIdentity = (signal?: AbortSignal) => settlePublicationReads([
     () => tags(base, signal), () => request(base, '/api/version', undefined, signal),
   ] as const);
   const [models, resolvedVersion] = await readIdentity(input.signal);
+  verifyConfiguredSelection();
   const source = findModel(models, originalModel);
   const digest = modelDigest(source);
   if (requestedAlias && requestedAlias[1] !== digest) throw new Error('Publication model identity changed.');
+  const verifyConfiguredSource = (inventory: Record<string, unknown>[]) => {
+    if (configuredSource !== undefined && modelDigest(findModel(inventory, configuredSource)) !== digest) {
+      throw new Error('Configured publication embedding source does not authorize the requested alias.');
+    }
+  };
+  verifyConfiguredSource(models);
   const alias = `${MODEL_PREFIX}${digest}:latest`;
   let existing = models.find(item => item.name === alias);
   if (!existing) {
+    if (input.allowAliasCreation === false) throw new PublicationEmbeddingAliasUnavailableError();
     if (input.revision) throw new Error('Published embedding model is unavailable.');
     // Copy preserves the manifest and blobs; it does not download or modify
     // the source tag. Verify the copied digest before using the new name.
@@ -62,15 +93,21 @@ export async function resolvePublicationEmbedding(input: Input = {}) {
   if (input.revision !== undefined && input.revision !== revision) throw new Error('Publication embedding revision differs from the published revision.');
   const config: Readonly<Config> = Object.freeze({ model: alias, revision, dimension, indexSchema: SCHEMA });
   const verify = async (signal?: AbortSignal) => {
+    // Repeat policy authorization even on cache hits: a source tag or allowlist
+    // can change without changing an already-existing immutable alias.
+    verifyConfiguredSelection();
     const [currentModels, currentVersion] = await readIdentity(signal);
     if (modelDigest(findModel(currentModels, alias)) !== digest) throw new Error('Publication model identity changed.');
+    verifyConfiguredSource(currentModels);
     const current = object(currentVersion);
     if (current.version !== runtimeVersion) throw new Error('Publication embedding runtime changed.');
+    verifyConfiguredSelection();
     signal?.throwIfAborted();
   };
-  const embedBatch = async (batch: readonly string[], signal: AbortSignal | undefined, priority: ProviderPriority) => {
+  const embedBatch = async (batch: readonly string[], signal: AbortSignal | undefined, priority: ProviderPriority,
+    onInvocation?: () => void) => {
     const result = object(await request(base, '/api/embed', { model: alias, input: batch,
-      truncate: false, options: { num_ctx: NUM_CTX } }, signal, false, priority));
+      truncate: false, options: { num_ctx: NUM_CTX } }, signal, false, priority, onInvocation));
     if (typeof result.model !== 'string' || normalizeName(result.model) !== alias || !Array.isArray(result.embeddings)
       || result.embeddings.length !== batch.length) throw new Error('Invalid publication embedding response.');
     return result.embeddings.map(vector => {
@@ -95,20 +132,19 @@ export async function resolvePublicationEmbedding(input: Input = {}) {
     endpoint: base.href, digest, runtimeVersion, ...config, numCtx: NUM_CTX, truncate: false,
     scope: { ...scope, allowedTrustLevels: [...scope.allowedTrustLevels].sort() } }) : undefined;
   return Object.freeze({ config, embedDocuments,
-    async embedQuery(text: string, signal?: AbortSignal) {
-      if (!cacheIdentity) return (await embedDocuments([text], signal, 'interactive'))[0];
+    async embedQuery(text: string, signal?: AbortSignal, onInvocation?: () => void) {
       validateTexts([text]);
-      const key = createHash('sha256').update(JSON.stringify([cacheIdentity, text])).digest('hex');
+      const key = cacheIdentity ? createHash('sha256').update(JSON.stringify([cacheIdentity, text])).digest('hex') : undefined;
       try {
         await verify(signal);
-        const cached = queryVectors.get(key);
-        const vector = cached ?? (await embedBatch([text], signal, 'interactive'))[0];
+        const cached = key ? queryVectors.get(key) : undefined;
+        const vector = cached ?? (await embedBatch([text], signal, 'interactive', onInvocation))[0];
         // A cache hit is a vector optimization, never a substitute for current
         // model identity or the caller's final publication authorization fence.
         await verify(signal);
-        if (!cached) queryVectors.set(key, vector);
+        if (key && !cached) queryVectors.set(key, vector);
         return vector;
-      } catch (error) { queryVectors.delete(key); throw error; }
+      } catch (error) { if (key) queryVectors.delete(key); throw error; }
     } });
 }
 
@@ -148,11 +184,19 @@ function object(value: unknown): Record<string, unknown> {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('Invalid Ollama response.');
   return value as Record<string, unknown>;
 }
-async function request(base: URL, path: string, body?: unknown, signal?: AbortSignal, empty = false, priority: ProviderPriority = 'interactive'): Promise<unknown> {
+async function request(base: URL, path: string, body?: unknown, signal?: AbortSignal, empty = false,
+  priority: ProviderPriority = 'interactive', onInvocation?: () => void): Promise<unknown> {
   const combined = AbortSignal.any([AbortSignal.timeout(TIMEOUT_MS), ...(signal ? [signal] : [])]);
   combined.throwIfAborted();
+  const baseFetch = fetch;
+  // Admission may reject or cancel before any provider call. Observe only the
+  // admitted transport, and never pass query text or request data to metadata.
+  const observedFetch: typeof fetch = (input, init) => {
+    try { onInvocation?.(); } catch { /* Optional metadata cannot alter inference. */ }
+    return baseFetch(input, init);
+  };
   const providerFetch = path === '/api/embed'
-    ? createProviderAdmissionFetch(fetch, { provider: 'ollama', baseUrl: base.href, priority }) : fetch;
+    ? createProviderAdmissionFetch(onInvocation ? observedFetch : baseFetch, { provider: 'ollama', baseUrl: base.href, priority }) : baseFetch;
   const invoke = () => providerFetch(new URL(path, base), { method: body === undefined ? 'GET' : 'POST', redirect: 'error',
     headers: body === undefined ? undefined : { 'Content-Type': 'application/json' },
     body: body === undefined ? undefined : JSON.stringify(body), signal: combined });

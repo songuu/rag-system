@@ -2,11 +2,13 @@ import { NextRequest, NextResponse } from 'next/server';
 import { createHash } from 'node:crypto';
 import { types as nodeTypes } from 'node:util';
 import { safeDurableErrorDiagnostic, type DurableIoErrorDiagnostic } from '@/lib/rag/core/durable-error-diagnostic';
-import { resolveAskRequestId } from './prepared-request';
+import { assertLegacyDurableActorAccess, resolveAskRequestId } from './prepared-request';
 import type { PreparedAskRequest } from './prepared-request';
 // Provider dependencies are loaded only when a request needs RAG execution.
 import { getRagSystem } from '@/lib/rag-instance';
 import { ANSWER_MAX_OUTPUT_TOKENS, COVERAGE_MAX_OUTPUT_TOKENS, assertCompleteAnswer } from '@/lib/models/answer-output';
+import { assertGroundedAnswerPresentation } from '@/lib/rag/retrieval/answer-presentation';
+import { resolveGroundedJudgmentAnswer, type JudgmentDecision } from '@/lib/rag/retrieval/judgment-answer';
 import { emitAskAnswerDelta, isAskAnswerStreamingEnabled, observeAskStage, observeProviderInvocation } from '@/lib/rag/core/provider-usage-observer';
 import { streamAnswerMessage } from '@/lib/models/answer-stream';
 import {
@@ -134,6 +136,7 @@ import { parseWorkflowStepMetrics } from '@/lib/rag/workflow-step-metrics';
 import { Neo4jOperationError } from '@/lib/neo4j/driver';
 import { PostgresQueryError } from '@/lib/postgres/client';
 import { getActiveEmbeddingIndex } from '@/lib/embedding-index-state';
+import { mirrorTraceToPostgres } from '@/lib/persistence/postgres-trace-store';
 import {
   assertRagResponseTrace,
   attachRagKernelHeaders,
@@ -425,6 +428,10 @@ function publicRagPolicyFailure(error: RagKernelExecutionError, requestId: strin
       ? { status: 504, code: innerCode, message: 'RAG 回答生成超时' }
       : innerCode === 'RAG_GENERATION_OUTPUT_LIMIT'
         ? { status: 502, code: innerCode, message: '回答达到输出长度上限，未返回不完整答案。请缩小问题范围后重试。' }
+      : innerCode === 'RAG_ANSWER_PRESENTATION_INVALID'
+        ? { status: 502, code: innerCode, message: '回答的引用格式不符合要求，未返回该答案，请重试。' }
+      : innerCode === 'RAG_JUDGMENT_DECISION_INVALID'
+        ? { status: 502, code: innerCode, message: '判断题的证据选择未通过校验，未返回该答案，请重试。' }
       : innerCode === 'RAG_LANE_TIMEOUT'
         ? { status: 504, code: innerCode, message: 'RAG 检索超时' }
         : innerCode === 'RAG_GENERATION_PROVIDER_BUSY'
@@ -587,6 +594,7 @@ export async function executePreparedAsk(request: NextRequest, prepared: Prepare
   const { requestId, body, input, securityContext } = prepared;
   try {
     throwIfRagRequestAborted(request.signal);
+    if (input.executionMode === 'durable') assertLegacyDurableActorAccess(securityContext);
     // Retrieval must not fall back to mutable legacy indexes while the unified
     // provider identity and publication view checks are unavailable.
     assertUnifiedPublicationReadAvailable();
@@ -737,6 +745,7 @@ export async function GET(request: NextRequest) {
       requestedCorpusId: query.corpusId,
       requestIdFactory: () => requestId,
     });
+    assertLegacyDurableActorAccess(securityContext, 410);
     // Existing checkpoints predate publication-view identity and may contain
     // stale evidence or results, so they cannot be replayed in unified mode.
     assertUnifiedPublicationReadAvailable();
@@ -826,6 +835,7 @@ export async function PATCH(request: NextRequest) {
       requestedCorpusId: query.corpusId,
       requestIdFactory: () => requestId,
     });
+    assertLegacyDurableActorAccess(securityContext, 410);
     // Keep cancellation/deletion available, but do not resume a legacy plan.
     if (command.action === 'recover') assertUnifiedPublicationReadAvailable();
     const retrievalScope = createRetrievalScope({
@@ -1179,7 +1189,7 @@ async function executeAskKernelResponse(input: {
       policyId,
       userId,
       sessionId,
-      fallbackRunId: input.traceId ?? ('ask-' + Date.now()),
+      fallbackRunId: input.traceId ?? crypto.randomUUID(),
       inputs: {
         question_length: question.length,
         topK,
@@ -1917,7 +1927,7 @@ async function handleMemoryQuery(policyContext: RagPolicyContext) {
         assertLaneNotAborted(signal);
         const packed = composeEvidenceContextV2(priorEvidence, {
           maxTokens: retrievalPlan.context_budget_tokens ?? 4_000,
-          includeScores: true,
+          includeScores: false,
           includeStructure: true,
           scope: retrievalScope,
         });
@@ -1959,6 +1969,7 @@ async function handleMemoryQuery(policyContext: RagPolicyContext) {
     },
   });
   if (!retrievalDetails) throw new Error('Memory retrieval completed without details.');
+  assertGroundedAnswerPresentation(answer, laneResult.evidence.length);
 
   // 使用语义分析器进行深度分析
   const queryEmbedding = retrievalDetails.queryEmbedding;
@@ -2028,6 +2039,7 @@ async function handleMemoryQuery(policyContext: RagPolicyContext) {
 
 // Milvus 查询处理
 async function handleMilvusQuery(policyContext: RagPolicyContext) {
+  const traceStartedAt = new Date();
   const {
     request,
     policyId,
@@ -2595,6 +2607,7 @@ async function handleMilvusQuery(policyContext: RagPolicyContext) {
     };
   }
   const generationStartedAt = new Date().toISOString();
+  let answerStreamUsed = false;
   let answer: string;
   let llmTime = 0;
   let agentResult: ScopedRetrievalAgentResult | undefined;
@@ -2689,12 +2702,20 @@ async function handleMilvusQuery(policyContext: RagPolicyContext) {
         invoke: async signal => {
           const llm = createLLM(llmModel, { requestTimeoutMs: RAG_GENERATION_EXECUTION_BUDGET_MS,
             requestSignal: signal, maxTokens: ANSWER_MAX_OUTPUT_TOKENS });
-          return resolvePartialComparisonAnswer({
+          return resolveGroundedJudgmentAnswer({
+            question, evidence: contextPack.includedEvidence,
+            selectDecision: async ({schema,messages}) => {
+              const selection = await observeProviderInvocation('generation', () => llm.withStructuredOutput<JudgmentDecision>(
+                schema, {name:'grounded_judgment',method:'jsonSchema',includeRaw:true}).invoke(messages,{signal}));
+              assertCompleteAnswer(selection.raw);
+              return selection.parsed;
+            },
+            generateAnswer: () => resolvePartialComparisonAnswer({
             question, evidence: contextPack.includedEvidence,
             generateAnswer: async () => {
               const generated = await observeProviderInvocation('generation', () =>
                 policyId === 'milvus-2step' && isAskAnswerStreamingEnabled()
-                  ? streamAnswerMessage({ signal, onDelta: emitAskAnswerDelta,
+                  ? streamAnswerMessage({ signal, onDelta: () => { answerStreamUsed = true; },
                     stream: requestSignal => llm.stream(messages, { signal: requestSignal }) })
                   : llm.invoke(messages, { signal }));
               assertCompleteAnswer(generated);
@@ -2715,16 +2736,21 @@ async function handleMilvusQuery(policyContext: RagPolicyContext) {
               assertCompleteAnswer(selection.raw);
               return selection.parsed;
             },
-          });
+          }) });
         },
       });
       answer = extractLLMContent(response);
     }
     llmTime = Date.now() - llmStartedAt;
   }
+  assertGroundedAnswerPresentation(answer, contextPack.includedEvidence.length);
+  // Footer-only attribution can only be checked on the completed answer.
+  // Keep provider streaming/usage, but never expose a draft that may fail the gate.
+  if (answerStreamUsed) emitAskAnswerDelta(answer);
   const cacheIdentityBase = {
     tenantId: retrievalScope.tenantId,
     corpusId: retrievalScope.corpusId,
+    ...(request.securityContext?.actorId === undefined ? {} : { actorId: request.securityContext.actorId }),
     corpusVersion: process.env.RAG_CORPUS_VERSION?.trim() || 'live-corpus-v1',
     contextDigest: createRagContextDigest(context),
     documentVersions: contextPack.includedEvidence.map(item => item.documentId + ':' + item.documentVersion),
@@ -3028,6 +3054,82 @@ async function handleMilvusQuery(policyContext: RagPolicyContext) {
     metadata: {
       evidence_count: laneResult.evidence.length,
       context_cache_identity: contextCacheIdentity.key,
+      ...( (() => {
+        try {
+          const traceEndedAt = new Date();
+          const traceUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(traceId)
+            ? traceId
+            : (() => {
+                const hex = createHash('sha256').update(traceId).digest('hex');
+                return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-4${hex.slice(13, 16)}-a${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
+              })();
+          const promptTokens = Math.max(1, Math.ceil((question.length + context.length) / 3));
+          const completionTokens = Math.max(1, Math.ceil(answer.length / 3));
+          const totalTokens = promptTokens + completionTokens;
+          const retrievalEndTime = new Date(
+            Math.min(traceEndedAt.getTime(), traceStartedAt.getTime() + Math.max(0, vectorizationTime + searchTime))
+          );
+          void mirrorTraceToPostgres({
+            id: traceUuid,
+            userId: request.userId,
+            sessionId: request.sessionId,
+            name: policyId === 'agentic' ? 'rag-ask-agentic' : 'rag-ask',
+            input: { question, topK, similarityThreshold, storageBackend: 'milvus' },
+            output: { answer, evidenceCount: laneResult.evidence.length, abstained: activeAbstention },
+            status: 'SUCCESS',
+            startTime: traceStartedAt.toISOString(),
+            endTime: traceEndedAt.toISOString(),
+            metadata: {
+              llmModel,
+              embeddingModel,
+              storageBackend: 'milvus',
+              retrievalRoute: retrievalRoute.route,
+              evidenceCount: laneResult.evidence.length,
+              vectorizationTime,
+              searchTime,
+              llmTime,
+              promptTokens,
+              completionTokens,
+              totalTokens,
+            },
+            tags: ['rag', 'milvus', retrievalRoute.route],
+            observations: [
+              {
+                id: crypto.randomUUID(),
+                traceId: traceUuid,
+                type: 'SPAN',
+                name: 'milvus-retrieval',
+                startTime: traceStartedAt.toISOString(),
+                endTime: retrievalEndTime.toISOString(),
+                input: { question, topK, retrievalRoute: retrievalRoute.route },
+                output: { evidenceCount: laneResult.evidence.length, searchTime, vectorizationTime },
+                metadata: { elasticsearchStatus: elasticsearchDiagnostics?.status ?? 'not-run' },
+                level: 'DEFAULT',
+              },
+              {
+                id: crypto.randomUUID(),
+                traceId: traceUuid,
+                type: 'GENERATION',
+                name: 'rag-answer-generation',
+                model: llmModel,
+                startTime: retrievalEndTime.toISOString(),
+                endTime: traceEndedAt.toISOString(),
+                input: { question, contextChars: context.length },
+                output: { answerChars: answer.length },
+                usage: { promptTokens, completionTokens, totalTokens },
+                metadata: { llmTime, policyId },
+                level: 'DEFAULT',
+              },
+            ],
+            scores: [],
+          }).catch((mirrorError: unknown) => {
+            console.warn('[Ask API] mirror trace to Postgres failed:', createSafeAskErrorLog(mirrorError));
+          });
+        } catch {
+          // Trace mirroring is best-effort and must never affect Q&A responses.
+        }
+        return {};
+      })() ),
       answer_cache_identity: answerCacheIdentity.key,
       retrieval_route: retrievalRoute,
       context_pack_version: contextPack.version,

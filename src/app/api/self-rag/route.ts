@@ -1,15 +1,24 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { createModelRequestTimeoutFetch } from '@/lib/model-config';
+import { createModelRequestTimeoutFetch, getConfigSummary } from '@/lib/model-config';
+import { getEmbeddingConfigSummary } from '@/lib/embedding-config';
+import { hydrateEmbeddingIndex } from '@/lib/embedding-index-persistence';
+import { getMilvusInstance } from '@/lib/milvus-client';
+import { getMilvusConnectionConfig } from '@/lib/milvus-config';
+import { generateQueryEmbedding } from '@/lib/vectorization-utils';
 import { createLegacyRagRouteResponse } from '@/lib/security/legacy-route-policy';
 import { getUnifiedPublicationWriteBlock } from '@/lib/security/unified-publication-write-guard';
 import { getRagSystem } from '@/lib/rag-instance';
 import type { SimilaritySearchResult } from '@/lib/rag-system';
 
-const boundedModelFetch = createModelRequestTimeoutFetch(30_000);
+const boundedModelFetch = createModelRequestTimeoutFetch(60_000);
 // Ollama 配置
 const OLLAMA_BASE_URL = process.env.OLLAMA_BASE_URL || 'http://localhost:11434';
-const LLM_MODEL = 'llama3.1';
-const EMBEDDING_MODEL = 'nomic-embed-text';
+function getSelfRagLlmModel(): string {
+  return getConfigSummary().llmModel || 'llama3.1';
+}
+function getSelfRagEmbeddingModel(): string {
+  return getEmbeddingConfigSummary().model || 'qwen3-embedding';
+}
 
 // Self-RAG 评估结果类型
 interface ReflectionToken {
@@ -48,17 +57,24 @@ interface GenerationSegment {
 }
 
 // 调用 LLM
-async function callLLM(prompt: string, temperature: number = 0.3): Promise<string> {
+async function callLLM(
+  prompt: string,
+  temperature: number = 0.3,
+  numPredict: number = 1000,
+  signal?: AbortSignal
+): Promise<string> {
   const response = await boundedModelFetch(`${OLLAMA_BASE_URL}/api/generate`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
+    signal,
     body: JSON.stringify({
-      model: LLM_MODEL,
+      model: getSelfRagLlmModel(),
       prompt,
       stream: false,
+      keep_alive: '15m',
       options: {
         temperature,
-        num_predict: 1500
+        num_predict: numPredict
       }
     })
   });
@@ -91,7 +107,7 @@ async function evaluateRetrieveNeed(query: string): Promise<ReflectionToken> {
 }`;
 
   try {
-    const response = await callLLM(prompt, 0.2);
+    const response = await callLLM(prompt, 0.2, 300);
     const jsonMatch = response.match(/\{[\s\S]*\}/);
     
     if (jsonMatch) {
@@ -124,51 +140,50 @@ async function evaluateRetrieveNeed(query: string): Promise<ReflectionToken> {
   }
 }
 
-// Step 2: IsRel 评估 - 判断检索文档的相关性
-async function evaluateRelevance(query: string, document: string, source: string): Promise<{
-  isRelevant: boolean;
-  score: number;
-  reasoning: string;
-}> {
-  const prompt = `你是一个文档相关性评估专家。判断以下文档是否与用户查询相关。
+// 批量 IsRel 评估 - 一次 LLM 调用评估所有检索文档的相关性，避免串行超时
+async function evaluateRelevanceBatch(
+  query: string,
+  docs: Array<{ content: string; source: string }>
+): Promise<Array<{ isRelevant: boolean; score: number; reasoning: string }>> {
+  if (docs.length === 0) return [];
+  const formatted = docs
+    .map((d, i) => `[Doc${i}] (${d.source}): "${d.content.substring(0, 350)}${d.content.length > 350 ? '...' : ''}"`)
+    .join('\n\n');
+  const prompt = `你是一个文档相关性评估专家。请一次性评估以下 ${docs.length} 个文档是否与用户查询相关。
 
 用户查询: "${query}"
 
-文档内容: "${document.substring(0, 500)}${document.length > 500 ? '...' : ''}"
-文档来源: ${source}
+候选文档:
+${formatted}
 
-评估维度:
-1. 主题相关性: 文档是否讨论了查询涉及的主题
-2. 信息覆盖度: 文档是否包含回答查询所需的信息
-3. 语义匹配度: 文档与查询的语义相似程度
-
-请以JSON格式输出（只输出JSON）:
-{
-  "isRelevant": true/false,
-  "relevanceScore": 0.0-1.0,
-  "topicMatch": 0.0-1.0,
-  "infoCoverage": 0.0-1.0,
-  "semanticMatch": 0.0-1.0,
-  "reasoning": "详细说明相关性判断的理由"
-}`;
-
+请严格以JSON数组格式输出（只输出JSON，顺序与 Doc0..Doc${docs.length - 1} 一致）:
+[
+  { "index": 0, "isRelevant": true, "relevanceScore": 0.85, "reasoning": "简短理由" }
+]`;
   try {
-    const response = await callLLM(prompt, 0.2);
-    const jsonMatch = response.match(/\{[\s\S]*\}/);
-    
+    const response = await callLLM(prompt, 0.2, 450);
+    const jsonMatch = response.match(/\[[\s\S]*\]/);
     if (jsonMatch) {
       const parsed = JSON.parse(jsonMatch[0]);
-      return {
-        isRelevant: parsed.isRelevant ?? (parsed.relevanceScore > 0.5),
-        score: parsed.relevanceScore || 0.5,
-        reasoning: parsed.reasoning || '自动评估'
-      };
+      if (Array.isArray(parsed)) {
+        return docs.map((_, idx) => {
+          const item = parsed.find((entry: { index?: number }) => entry?.index === idx) ?? parsed[idx];
+          if (item && typeof item === 'object') {
+            const score = typeof item.relevanceScore === 'number' ? item.relevanceScore : 0.6;
+            return {
+              isRelevant: typeof item.isRelevant === 'boolean' ? item.isRelevant : score >= 0.5,
+              score,
+              reasoning: typeof item.reasoning === 'string' && item.reasoning ? item.reasoning : '批量相关性评估',
+            };
+          }
+          return { isRelevant: true, score: 0.6, reasoning: '默认相关' };
+        });
+      }
     }
-    
-    return { isRelevant: true, score: 0.5, reasoning: '无法解析评估结果' };
   } catch {
-    return { isRelevant: true, score: 0.5, reasoning: '评估失败' };
+    // 批量评估失败时回退为按相似度判定
   }
+  return docs.map(() => ({ isRelevant: true, score: 0.6, reasoning: '相关性评估降级为默认通过' }));
 }
 
 // Step 3: IsSup 评估 - 判断生成内容是否被文档支持
@@ -204,7 +219,7 @@ ${combinedDocs}
 }`;
 
   try {
-    const llmResponse = await callLLM(prompt, 0.2);
+    const llmResponse = await callLLM(prompt, 0.2, 450);
     const jsonMatch = llmResponse.match(/\{[\s\S]*\}/);
     
     if (jsonMatch) {
@@ -276,7 +291,7 @@ async function evaluateUsefulness(query: string, response: string): Promise<Refl
 }`;
 
   try {
-    const llmResponse = await callLLM(prompt, 0.3);
+    const llmResponse = await callLLM(prompt, 0.3, 350);
     const jsonMatch = llmResponse.match(/\{[\s\S]*\}/);
     
     if (jsonMatch) {
@@ -375,10 +390,11 @@ async function processSelfRAG(query: string, options: {
   const {
     topK = 5,
     similarityThreshold = 0.3,
-    maxIterations = 2,
+    maxIterations = 1,
     supportThreshold = 0.6,
     usefulnessThreshold = 0.6
   } = options;
+  await hydrateEmbeddingIndex();
 
   const startTime = Date.now();
   const steps: SelfRAGStep[] = [];
@@ -440,16 +456,46 @@ async function processSelfRAG(query: string, options: {
         searchResults = askResult.retrievalDetails.searchResults;
       }
       
-      // Step 3: IsRel 评估 - 评估每个文档的相关性
+      // 若内存知识库为空，回退到已水合的 Milvus 集合检索
+      if (searchResults.length === 0) {
+        try {
+          const conn = getMilvusConnectionConfig();
+          const milvus = getMilvusInstance({
+            address: conn.address,
+            collectionName: conn.defaultCollection,
+            embeddingDimension: conn.defaultDimension,
+            token: conn.token,
+            ssl: conn.ssl,
+          });
+          await milvus.connect();
+          await milvus.initializeCollection();
+          const queryVector = await generateQueryEmbedding(query, getSelfRagEmbeddingModel());
+          const milvusHits = await milvus.search(queryVector, topK, { threshold: similarityThreshold });
+          searchResults = milvusHits.map(hit => ({
+            document: {
+              pageContent: hit.content,
+              metadata: { source: String(hit.metadata?.source || 'milvus'), ...(hit.metadata ?? {}) },
+            },
+            similarity: hit.score,
+          })) as unknown as SimilaritySearchResult[];
+        } catch (milvusErr) {
+          console.warn('[Self-RAG] Milvus fallback retrieval skipped:', milvusErr);
+        }
+      }
+
+      // Step 3: IsRel 评估 - 单次批量评估检索文档的相关性
       const relevanceResults: DocumentWithScore[] = [];
-      
-      for (const result of searchResults) {
-        const relevance = await evaluateRelevance(
-          query, 
-          result.document.pageContent,
-          result.document.metadata?.source || 'unknown'
-        );
-        
+      const batchGrades = await evaluateRelevanceBatch(
+        query,
+        searchResults.map(r => ({
+          content: r.document.pageContent,
+          source: String(r.document.metadata?.source || 'unknown'),
+        }))
+      );
+
+      for (let i = 0; i < searchResults.length; i++) {
+        const result = searchResults[i];
+        const relevance = batchGrades[i] ?? { isRelevant: true, score: 0.6, reasoning: '默认相关' };
         relevanceResults.push({
           content: result.document.pageContent,
           source: result.document.metadata?.source || 'unknown',
@@ -546,7 +592,7 @@ async function processSelfRAG(query: string, options: {
         status: 'running'
       });
 
-      const usefulnessToken = await evaluateUsefulness(query, response);
+      let usefulnessToken = await evaluateUsefulness(query, response);
       reflectionTokens.push(usefulnessToken);
 
       steps[4].output = {
@@ -584,6 +630,7 @@ async function processSelfRAG(query: string, options: {
         // 重新评估
         supportAnalysis = await evaluateSupport(response, relevantDocs.map(d => d.content));
         const newUsefulnessToken = await evaluateUsefulness(query, response);
+        usefulnessToken = newUsefulnessToken;
         
         steps[steps.length - 1].output = {
           newResponse: response.substring(0, 100) + '...',
@@ -728,8 +775,8 @@ export async function GET() {
         name: 'Self-RAG System',
         version: '1.0.0',
         description: 'Self-Reflective RAG with Retrieve, IsRel, IsSup, IsUse tokens',
-        llmModel: LLM_MODEL,
-        embeddingModel: EMBEDDING_MODEL,
+        llmModel: getSelfRagLlmModel(),
+        embeddingModel: getSelfRagEmbeddingModel(),
         documentCount: stats.documentCount,
         embeddingDimension: stats.embeddingDimension
       },
@@ -742,7 +789,7 @@ export async function GET() {
       defaultOptions: {
         topK: 5,
         similarityThreshold: 0.3,
-        maxIterations: 2,
+        maxIterations: 1,
         supportThreshold: 0.6,
         usefulnessThreshold: 0.6
       }

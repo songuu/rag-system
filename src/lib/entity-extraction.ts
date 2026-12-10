@@ -1588,6 +1588,10 @@ export class EntityExtractor {
             }
         }
       } catch (error) {
+        if (!this.config.requireCompleteExtraction && error instanceof EntityExtractionProviderTimeoutError) {
+          console.warn('[EntityExtractor] optional gleaning timed out, preserving primary extraction', createStableErrorLog(error));
+          break;
+        }
         if (isEntityExtractionFatalError(error)) {
           throw error;
         }

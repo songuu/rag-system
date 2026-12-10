@@ -17,6 +17,17 @@ const doc = { chunk_id: 'chunk', tenant_id: 'tenant', corpus_id: 'corpus', docum
 test('dedicated mapping indexes generation without changing the legacy mapping', () => {
   assert.equal(buildGenerationLexicalMapping().mappings.properties.publication_generation.type, 'keyword');
 });
+test('Chinese subfield is opt-in and keeps the baseline CJK analyzer',async()=>{
+  const baseline=buildGenerationLexicalMapping(), candidate=buildGenerationLexicalMapping('cjk-smartcn');
+  assert.equal(baseline.mappings.properties.content.fields,undefined);
+  assert.equal(candidate.mappings.properties.content.analyzer,'cjk');
+  assert.equal(candidate.mappings.properties.content.fields.zh.analyzer,'smartcn');
+  let query;
+  await searchGenerationDocuments({client:{async search(input){query=input.query;return {timed_out:false,_shards:{failed:0},hits:{hits:[]}};}},
+    indexName:'generation_index',scope,pairs:[{documentId:'doc',generation:'12',documentVersion:'v1',chunks:[{chunkId:'chunk',digest:generationDocumentDigest({...doc,publication_generation:'12'})}]}],query:'政策',topK:1,lexicalProfile:'cjk-smartcn'});
+  assert.deepEqual(query.bool.must[0].multi_match.fields,['content.zh^2','content','source^0.2']);
+  assert.equal(query.bool.filter[0].term.tenant_id,'tenant');
+});
 
 test('writes use immutable scoped IDs and never delete an older generation', async () => {
   const calls = [];

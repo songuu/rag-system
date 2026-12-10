@@ -77,7 +77,7 @@ export function composeEvidenceContextV2(
     const header = formatEvidenceHeader(
       originalItem,
       includedEvidence.length + 1,
-      options.includeScores ?? true,
+      options.includeScores ?? false,
       options.includeStructure ?? true
     );
     const separator = parts.length === 0 ? '' : '\n\n';
@@ -149,7 +149,7 @@ export function renderCanonicalEvidenceContext(
   assertUniqueEvidenceIds(evidence);
   for (const item of evidence) assertEvidenceScore(item);
   return evidence
-    .map((item, index) => formatEvidenceHeader(item, index + 1, true, true) + item.content)
+    .map((item, index) => formatEvidenceHeader(item, index + 1, false, true) + item.content)
     .join('\n\n');
 }
 

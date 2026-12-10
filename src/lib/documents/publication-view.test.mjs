@@ -8,7 +8,7 @@ registerHooks({ resolve(specifier, context, next) {
     throw error;
   }
 } });
-const { readPublicationView, assertPublicationViewCurrent } = await import('./publication-view.ts');
+const { readPublicationView, assertPublicationViewCurrent, readPublicationChunk } = await import('./publication-view.ts');
 const { preparePublicationAsset } = await import('./publication-asset-store.ts');
 const { createPublicationChunk, publicationManifestEntry } = await import('./milvus-publication-generation.ts');
 const { generationDocumentDigest } = await import('../elasticsearch/generation-index.ts');
@@ -17,10 +17,19 @@ const { canonicalJson } = await import('../rag/eval/canonical-json.ts');
 const scope = { tenantId: 'tenant-a', corpusId: 'corpus-a', enforceIsolation: true, allowedTrustLevels: ['external'] };
 const client = result => ({ query: async () => ({ rows: [{ view: result }], rowCount: 1 }) });
 const digest = `sha256:${'a'.repeat(64)}`;
-function fixture() {
+test('document metadata is read only from the sealed manifest and cannot be changed independently',async()=>{
+  const value=fixture({department:'engineering',approved:false});
+  const view=await readPublicationView(scope,client(value));
+  assert.deepEqual(view.documents[0].documentMetadata,{department:'engineering',approved:false});
+  assert.equal(Object.isFrozen(view.documents[0].documentMetadata),true);
+  const manifest=JSON.parse(value.documents[0].manifestJson);manifest.source.documentMetadata.department='forged';
+  value.documents[0].manifestJson=canonicalJson(manifest);
+  await assert.rejects(readPublicationView(scope,client(value)));
+});
+function fixture(documentMetadata) {
   const prepared = preparePublicationAsset({ tenantId: 'tenant-a', corpusId: 'corpus-a', documentId: 'doc-a',
     sourceBytes: Buffer.from('source'), sourceIdentityBytes: Buffer.from('source'),
-    originalName: 'a.txt', contentType: 'text/plain', sourceKind: 'text',
+    originalName: 'a.txt', contentType: 'text/plain', sourceKind: 'text', documentMetadata,
     embedding: { model: 'test', revision: '1', dimension: 2, indexSchema: 'v1' },
     splitter: { name: 'test', revision: '1', chunkSize: 10, chunkOverlap: 0 },
     chunks: [{ chunkIndex: 0, content: 'source', trustLevel: 'external', source: 'a.txt',
@@ -52,6 +61,29 @@ test('an empty, authoritatively published snapshot is immutable and can be reval
   assert.ok(Object.isFrozen(view));
   assert.deepEqual(view.documents, []);
   await assertPublicationViewCurrent(view, scope, db);
+});
+
+test('on-demand chunk reads verify the signed descriptor, body, metadata and live view', async () => {
+  const raw = fixture();
+  const descriptorJson = raw.documents[0].descriptors[0];
+  const payload = { content: 'source', metadata_json: canonicalJson({source:'a.txt'}), descriptor_json: descriptorJson };
+  let changed = false;
+  const db = { async query(sql) {
+    if (sql.includes('rag_read_publication_chunk')) return { rows: [payload] };
+    return { rows: [{view: changed ? {...raw,documents:[]} : raw}] };
+  }};
+  const view = await readPublicationView(scope, db);
+  const chunk = await readPublicationChunk(view, 'doc-a', 0, scope, db);
+  assert.deepEqual(chunk, {content:'source',metadata:{source:'a.txt'}});
+  payload.content = 'forged';
+  await assert.rejects(readPublicationChunk(view, 'doc-a', 0, scope, db));
+  payload.content = 'source'; payload.metadata_json = canonicalJson({source:'changed'});
+  await assert.rejects(readPublicationChunk(view, 'doc-a', 0, scope, db));
+  payload.metadata_json = canonicalJson({source:'a.txt'}); payload.descriptor_json = '{}';
+  await assert.rejects(readPublicationChunk(view, 'doc-a', 0, scope, db));
+  await assert.rejects(readPublicationChunk(view, 'doc-a', 1, scope, db));
+  changed = true;
+  await assert.rejects(readPublicationChunk(view, 'doc-a', 0, scope, db));
 });
 
 test('rejects forged views, wrong scope, and malformed or oversized snapshots', async () => {

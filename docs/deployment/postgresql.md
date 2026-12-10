@@ -424,6 +424,8 @@ PgBouncer；这不是当前 Compose 的隐式组成部分。
 
 ### 本地逻辑备份与恢复演练
 
+当前统一发布 RAG 的最小三后端备份及隔离恢复请使用 [T14a 运行手册](rag-backup-restore.md)。下列命令仅涵盖 PostgreSQL，不能单独作为 Milvus/Elasticsearch 发布配对的恢复证据。
+
 以下命令把 custom-format 备份先写到容器临时目录，再复制到宿主机，避免把二进制 dump
 经由 Windows 文本管道重编码：
 

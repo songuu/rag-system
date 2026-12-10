@@ -5,6 +5,7 @@ import { type GenerationPair } from '../elasticsearch/generation-index';
 import { createPublicationViewItem,
   type PublicationViewItem } from './milvus-publication-generation';
 import { canonicalJson } from '../rag/eval/canonical-json';
+import { parseDocumentMetadata, type DocumentMetadata } from './document-metadata';
 
 /** Internal server-side view. It must never be accepted from an HTTP payload. */
 export interface PublishedDocumentView {
@@ -23,7 +24,8 @@ export interface PublishedDocumentView {
   readonly manifestDigest: string;
   readonly embedding: Readonly<{ model: string; revision: string; dimension: number; indexSchema: string }>;
   readonly searchSources: readonly Readonly<{ chunkId: string; source: string }>[];
-  readonly sourceChunks: readonly Readonly<{ id: string; chunkIndex: number; contentDigest: string; startOffset?: number; endOffset?: number; page?: number }>[];
+  readonly sourceChunks: readonly Readonly<{ id: string; chunkIndex: number; contentDigest: string; descriptorDigest: string; metadataDigest: string; startOffset?: number; endOffset?: number; page?: number }>[];
+  readonly documentMetadata?:Readonly<DocumentMetadata>;
   readonly collection: string;
   readonly collectionId: string;
   readonly milvusConfigurationDigest: string;
@@ -74,15 +76,19 @@ export async function readPublicationView(scopeInput: RagRetrievalScope, client:
   return view;
 }
 
-/** Call immediately before returning evidence or a cache hit. */
-export async function assertPublicationViewCurrent(view: PublicationView, scopeInput: RagRetrievalScope,
-  client: PostgresQueryClient): Promise<void> {
+/** Only server-issued immutable views may acquire provider resource pins. */
+export function assertPublicationViewIssued(view: PublicationView, scopeInput: RagRetrievalScope): void {
   if (!view || !issuedViews.has(view)) throw new Error('Publication view was not issued by the server.');
   const scope = checkedScope(scopeInput);
   if (view.tenantId !== scope.tenantId || view.corpusId !== scope.corpusId
-    || JSON.stringify(view.allowedTrustLevels) !== JSON.stringify(scope.allowedTrustLevels)) {
-    throw new Error('Publication view scope changed.');
-  }
+    || JSON.stringify(view.allowedTrustLevels) !== JSON.stringify(scope.allowedTrustLevels)) throw new Error('Publication view scope changed.');
+}
+
+/** Call immediately before returning evidence or a cache hit. */
+export async function assertPublicationViewCurrent(view: PublicationView, scopeInput: RagRetrievalScope,
+  client: PostgresQueryClient): Promise<void> {
+  assertPublicationViewIssued(view, scopeInput);
+  const scope = checkedScope(scopeInput);
   const current = await readPublicationView(scope, client);
   if (current.digest !== view.digest) throw new Error('Publication view changed during retrieval.');
 }
@@ -109,6 +115,32 @@ export async function readPublicationSource(view: PublicationView, documentId: s
   }
   await assertPublicationViewCurrent(view, scope, client);
   return { bytes: Buffer.from(result.rows[0].source_bytes), identityBytes: Buffer.from(result.rows[0].source_identity_bytes), originalName: document.originalName, contentType: document.contentType };
+}
+
+/** Bounded on-demand read. The descriptor is already pinned by both provider
+ * seals and the root manifest; the body and metadata must independently match. */
+export async function readPublicationChunk(view: PublicationView, documentId: string, chunkIndex: number,
+  scopeInput: RagRetrievalScope, client: PostgresQueryClient): Promise<{content: string; metadata: Record<string, unknown>}> {
+  await assertPublicationViewCurrent(view, scopeInput, client);
+  const document = view.documents.find(item => item.documentId === documentId);
+  const chunk = document?.sourceChunks.find(item => item.chunkIndex === chunkIndex);
+  if (!document || !chunk || !Number.isSafeInteger(chunkIndex)) throw new Error('Publication chunk is unavailable.');
+  const scope = checkedScope(scopeInput);
+  const result = await queryPostgres<{content: string; metadata_json: string; descriptor_json: string}>(client,
+    'select * from public.rag_read_publication_chunk($1,$2,$3,$4::bigint,$5::bigint,$6::uuid,$7,$8::text[],$9,$10::integer)',
+    [scope.tenantId,scope.corpusId,documentId,document.generation,document.revision,document.assetId,
+      document.assetRevision,scope.allowedTrustLevels,document.manifestDigest,chunkIndex], 'read authorized publication chunk');
+  const row = result.rows[0];
+  if (result.rows.length !== 1 || !row || typeof row.content !== 'string' || !row.content.trim()
+    || Buffer.byteLength(row.content,'utf8') > 65000 || sha256(row.content) !== chunk.contentDigest
+    || typeof row.descriptor_json !== 'string' || Buffer.byteLength(row.descriptor_json,'utf8') > 262144
+    || sha256(row.descriptor_json) !== chunk.descriptorDigest
+    || typeof row.metadata_json !== 'string' || Buffer.byteLength(row.metadata_json,'utf8') > 262144
+    || sha256(row.metadata_json) !== chunk.metadataDigest) throw new Error('Publication chunk does not match its manifest.');
+  const metadata = record(JSON.parse(row.metadata_json));
+  if (canonicalJson(metadata) !== row.metadata_json) throw new Error('Publication chunk metadata is not canonical.');
+  await assertPublicationViewCurrent(view, scope, client);
+  return {content: row.content, metadata};
 }
 
 function parseDocument(scope: RagRetrievalScope, value: Record<string, unknown>): PublishedDocumentView {
@@ -148,7 +180,7 @@ function parseDocument(scope: RagRetrievalScope, value: Record<string, unknown>)
   const milvusChunks: PublicationViewItem['chunks'][number][] = [];
   const lexicalChunks: Array<{ chunkId: string; digest: string }> = [];
   const searchSources: Array<{ chunkId: string; source: string }> = [];
-  const sourceChunks: Array<{ id: string; chunkIndex: number; contentDigest: string; startOffset?: number; endOffset?: number; page?: number }> = [];
+  const sourceChunks: Array<PublishedDocumentView['sourceChunks'][number]> = [];
   for (let index = 0; index < manifest.chunks.length; index++) {
     const rootChunk = record(manifest.chunks[index]);
     const descriptorJson = scalar(value.descriptors[index], 262144);
@@ -174,7 +206,7 @@ function parseDocument(scope: RagRetrievalScope, value: Record<string, unknown>)
     milvusChunks.push({ id, payloadDigest, contentDigest, chunkIndex: index, trustLevel });
     lexicalChunks.push({ chunkId: id, digest: hex(lexical.digest) });
     searchSources.push({ chunkId: id, source: descriptor.source == null ? documentId : scalar(descriptor.source, 8000) });
-    sourceChunks.push({ id, chunkIndex: index, contentDigest: `sha256:${contentDigest}`,
+    sourceChunks.push({ id, chunkIndex: index, contentDigest: `sha256:${contentDigest}`, descriptorDigest, metadataDigest: digest(descriptor.metadataDigest),
       ...(Number.isSafeInteger(descriptor.startOffset) && Number(descriptor.startOffset) >= 0 ? { startOffset: Number(descriptor.startOffset) } : {}),
       ...(Number.isSafeInteger(descriptor.endOffset) && Number(descriptor.endOffset) >= 0 ? { endOffset: Number(descriptor.endOffset) } : {}),
       ...(Number.isSafeInteger(descriptor.page) && Number(descriptor.page) >= 0 ? { page: Number(descriptor.page) } : {}) });
@@ -192,7 +224,9 @@ function parseDocument(scope: RagRetrievalScope, value: Record<string, unknown>)
   const source = record(manifest.source);
   const byteSize=value.byteSize===undefined?null:value.byteSize;
   if(byteSize!==null&&(!Number.isSafeInteger(byteSize)||Number(byteSize)<1||Number(byteSize)>32*1024*1024))throw new Error('Invalid publication source size.');
-  return { documentId, generation, revision, assetId, assetRevision, contentVersion, manifestDigest, embedding, searchSources, sourceChunks,
+    const documentMetadata=parseDocumentMetadata(source.documentMetadata);
+    return { documentId, generation, revision, assetId, assetRevision, contentVersion, manifestDigest, embedding, searchSources, sourceChunks,
+      ...(Object.keys(documentMetadata).length?{documentMetadata}:{}),
     rawDigest: digest(source.rawDigest), originalName: scalar(source.originalName, 512), contentType: scalar(source.contentType, 256),
     sourceKind:scalar(source.sourceKind,64),byteSize:byteSize as number|null,...(value.createdAt===undefined?{}:{createdAt:timestamp(value.createdAt)}),
     collection, collectionId, indexName, indexUuid, ownerMarker,

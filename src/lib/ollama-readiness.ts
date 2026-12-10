@@ -13,12 +13,15 @@ export function resolveOllamaRuntimeSettings(env: Record<string, string | undefi
 export interface ModelReadiness { model: string; phase: 'loading' | 'ready' | 'failed'; detail?: string; loadDurationMs?: number }
 const readinessGlobal = globalThis as typeof globalThis & { __ragOllamaReadinessV1?: {
   pendingLoads: Map<string, Promise<ModelReadiness>>; warmupStates: Map<string, ModelReadiness>;
+  warmupJobs?: Map<string, Promise<void>>;
 } };
 // Next may load different route chunks or replace them during hot reload.
 // Polling and admission must observe the same bounded process-local jobs.
-const { pendingLoads, warmupStates } = readinessGlobal.__ragOllamaReadinessV1 ??= {
+const registry: NonNullable<typeof readinessGlobal.__ragOllamaReadinessV1> = readinessGlobal.__ragOllamaReadinessV1 ??= {
   pendingLoads: new Map(), warmupStates: new Map(),
 };
+const { pendingLoads, warmupStates } = registry;
+const warmupJobs = registry.warmupJobs ??= new Map<string, Promise<void>>();
 interface ModelWarmupIdentity { baseUrl?: string; settings?: OllamaRuntimeSettings; preparationKey?: string }
 function warmupKey(model: string, options: ModelWarmupIdentity = {}): string {
   return JSON.stringify([(options.baseUrl || process.env.OLLAMA_BASE_URL || 'http://localhost:11434').replace(/\/+$/u, ''), model,
@@ -42,14 +45,16 @@ export function beginOllamaModelWarmup(model: string, options: NonNullable<Param
   warmupStates.set(key, loading);
   // Loading weights from a mechanical disk must not hold a browser request open.
   // The finite provider job is observed by authenticated status polling.
-  void (async () => {
+  const job: Promise<void> = (async () => {
     if (options.prepare) await options.prepare();
     return warmOllamaModel(model, { ...options, timeoutMs: options.timeoutMs || 600_000 });
   })()
-    .then(ready => warmupStates.set(key, ready))
-    .catch(error => warmupStates.set(key, { model, phase: 'failed', detail: error instanceof Error && error.name === 'TimeoutError'
+    .then(ready => { warmupStates.set(key, ready); })
+    .catch(error => { warmupStates.set(key, { model, phase: 'failed', detail: error instanceof Error && error.name === 'TimeoutError'
       ? '模型加载超过 10 分钟，请检查磁盘、可用内存和 Ollama 加载超时设置。'
-      : '模型加载失败，请检查 Ollama 日志、可用内存和模型文件后重试。' }));
+      : '模型加载失败，请检查 Ollama 日志、可用内存和模型文件后重试。' }); })
+    .finally(() => { if (warmupJobs.get(key) === job) warmupJobs.delete(key); });
+  warmupJobs.set(key, job);
   return loading;
 }
 
@@ -100,21 +105,32 @@ export class OllamaEmbeddingWarmupError extends Error {
 /** Probe the provider on every use: process-local ready state cannot detect eviction. */
 export async function warmOllamaEmbeddingModel(model: string, options: {
   fetch?: typeof fetch; baseUrl?: string; timeoutMs?: number; signal?: AbortSignal;
+  /** Wait only for an existing UI preload of this LLM and embedding identity. */
+  waitForLlmWarmup?: string;
 } = {}): Promise<ModelReadiness> {
-  options.signal?.throwIfAborted();
+  const caller = options.signal, fetcher = options.fetch || fetch, timeoutMs = options.timeoutMs;
+  caller?.throwIfAborted();
   const baseUrl = (options.baseUrl || process.env.OLLAMA_BASE_URL || 'http://localhost:11434').replace(/\/+$/u, '');
-  const keepAlive = resolveOllamaRuntimeSettings().keepAlive;
+  const settings = resolveOllamaRuntimeSettings(), keepAlive = settings.keepAlive;
+  // A background LLM load holds the same provider permit as retrieval. Wait
+  // before starting retrieval's 30s budget instead of spending it in that queue.
+  // This observes an existing job; it never loads a new LLM or trusts ready state.
+  const job = options.waitForLlmWarmup ? warmupJobs.get(warmupKey(options.waitForLlmWarmup, {
+    baseUrl, settings, preparationKey: `embedding:ollama:${model}`,
+  })) : undefined;
+  if (job) await waitForSharedLoad(job, caller);
+  caller?.throwIfAborted();
   const key = JSON.stringify(['embedding', baseUrl, model, OLLAMA_EMBEDDING_NUM_CTX, keepAlive]);
   let load = pendingLoads.get(key);
   if (!load) {
     if (pendingLoads.size >= 4) throw new Error('MODEL_PRELOAD_BUSY');
     load = (async (): Promise<ModelReadiness> => {
       try {
-        const providerFetch = createProviderAdmissionFetch(options.fetch || fetch, { provider: 'ollama', baseUrl });
+        const providerFetch = createProviderAdmissionFetch(fetcher, { provider: 'ollama', baseUrl });
         const response = await providerFetch(`${baseUrl}/api/embed`, {
           method: 'POST', headers: { 'content-type': 'application/json' },
           signal: AbortSignal.timeout(Math.max(1000, Math.min(
-            OLLAMA_EMBEDDING_WARMUP_TIMEOUT_MS, options.timeoutMs || OLLAMA_EMBEDDING_WARMUP_TIMEOUT_MS
+            OLLAMA_EMBEDDING_WARMUP_TIMEOUT_MS, timeoutMs || OLLAMA_EMBEDDING_WARMUP_TIMEOUT_MS
           ))),
           body: JSON.stringify({ model, input: [], keep_alive: keepAlive, options: { num_ctx: OLLAMA_EMBEDDING_NUM_CTX } }),
         });
@@ -133,10 +149,10 @@ export async function warmOllamaEmbeddingModel(model: string, options: {
     })().finally(() => pendingLoads.delete(key));
     pendingLoads.set(key, load);
   }
-  return waitForSharedEmbeddingLoad(load, options.signal);
+  return waitForSharedLoad(load, caller);
 }
 
-function waitForSharedEmbeddingLoad(load: Promise<ModelReadiness>, signal?: AbortSignal): Promise<ModelReadiness> {
+function waitForSharedLoad<T>(load: Promise<T>, signal?: AbortSignal): Promise<T> {
   if (!signal) return load;
   if (signal.aborted) return Promise.reject(signal.reason);
   return new Promise((resolve, reject) => {

@@ -11,7 +11,7 @@ import { createLegacyRagRouteResponse } from '@/lib/security/legacy-route-policy
 import { readdir, readFile } from 'fs/promises';
 import { existsSync } from 'fs';
 import path from 'path';
-import { MilvusVectorStore } from '@/lib/milvus-client';
+import { MilvusVectorStore, getModelDimension as getConfiguredModelDimension } from '@/lib/milvus-client';
 import { createEmbedding } from '@/lib/model-config';
 import { getEmbeddingConfigSummary, ALL_EMBEDDING_DIMENSIONS, SILICONFLOW_MODELS } from '@/lib/embedding-config';
 import { getReasoningRAGConfig, getReasoningRAGConfigSummary } from '@/lib/milvus-config';
@@ -210,9 +210,9 @@ export async function POST(request: NextRequest) {
       }, { status: 400 });
     }
 
-    // 使用配置的维度（优先）或模型维度
-    const dimension = ragConfig.dimension;
-    console.log(`[Reasoning Vectorize] Using dimension: ${dimension}D (from config)`);
+    // 优先使用所选 Embedding 模型的真实维度
+    const dimension = getConfiguredModelDimension(embeddingModel) || getModelDimension(embeddingModel) || ragConfig.dimension;
+    console.log(`[Reasoning Vectorize] Using dimension: ${dimension}D (model=${embeddingModel})`);
 
     // 创建 Milvus 客户端 - 使用配置的独立集合
     const milvus = new MilvusVectorStore({

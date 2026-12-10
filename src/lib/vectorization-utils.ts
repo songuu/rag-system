@@ -22,6 +22,7 @@ import { loadContextualRetrievalConfig, contextualizeChunks } from './contextual
 import { getEmbeddingCache, normalizeQueryText } from './embedding-cache';
 import { applyPostProcess, type PostProcessPipelineOptions } from './rag/retrieval/post-process';
 import { embedTextsInBatches } from './embedding-batch';
+import { withAskExecutionSignal } from './rag/core/provider-usage-observer';
 
 // ==================== 配置常量 ====================
 
@@ -269,7 +270,8 @@ export async function generateEmbeddings(
  */
 export async function generateQueryEmbedding(
   query: string,
-  embeddingModel?: string
+  embeddingModel?: string,
+  options?: { signal?: AbortSignal }
 ): Promise<number[]> {
   const normalizedQuery = normalizeQueryText(query);
   const cacheKey = getQueryEmbeddingCacheKey(normalizedQuery, embeddingModel);
@@ -283,7 +285,8 @@ export async function generateQueryEmbedding(
   }
 
   const embeddings = getEmbeddingModel(embeddingModel);
-  const embedding = await embeddings.embedQuery(normalizedQuery);
+  options?.signal?.throwIfAborted();
+  const embedding = await withAskExecutionSignal(options?.signal, () => embeddings.embedQuery(normalizedQuery));
 
   if (QUERY_EMBEDDING_CACHE_TTL_MS > 0 && QUERY_EMBEDDING_CACHE_MAX > 0) {
     queryEmbeddingCache.set(cacheKey, {

@@ -1,4 +1,5 @@
 import { RagSecurityError, type RagSecurityContext } from '../../security/request-context';
+import { redactErrorForLog } from '../../security/error-redaction';
 import { readJsonObjectWithLimit, RequestValidationError } from '../../security/request-validation';
 import { CitationError, citationPartition } from './locator-codec';
 import type { RagCitationPreview } from './types';
@@ -27,11 +28,12 @@ export function createCitationPreviewHandlers(dependencies: {
 }
 
 function json(body: unknown, status = 200): Response {
-  return Response.json(body, { status, headers: { 'Cache-Control': 'private, no-store', Pragma: 'no-cache', Vary: 'Authorization', 'X-Content-Type-Options': 'nosniff' } });
+  return Response.json(body, { status, headers: { 'Cache-Control': 'private, no-store', Pragma: 'no-cache', Vary: 'Authorization, Cookie, x-rag-workspace-id, x-rag-corpus-id', 'X-Content-Type-Options': 'nosniff' } });
 }
 function failure(error: unknown): Response {
   if (error instanceof RagSecurityError) return json({ success: false, ...error.toResponseBody() }, error.status);
   if (error instanceof CitationError || error instanceof RequestValidationError) return json({ success: false, error: { code: error.code, message: error.message } }, error.status);
+  console.error('[Citation Preview API] unexpected failure:', JSON.stringify(redactErrorForLog(error)));
   const unavailable = new CitationError('RAG_CITATION_UNAVAILABLE', 503);
   return json({ success: false, error: { code: unavailable.code, message: unavailable.message } }, unavailable.status);
 }

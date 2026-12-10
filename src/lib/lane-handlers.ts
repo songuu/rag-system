@@ -8,9 +8,35 @@
  * 已更新为使用统一模型配置系统 (model-config.ts)
  */
 
-import { getMilvusInstance, type MilvusSearchResult } from './milvus-client';
+import { getMilvusInstance, getModelDimension, type MilvusSearchResult } from './milvus-client';
 import type { IntentClassification } from './intent-router';
 import { createLLM, createEmbedding, createReasoningModel, selectModelByDimension } from './model-config';
+
+// 帮助函数：按目标集合实际维度解析 Milvus 与 Embedding 客户端，空集合或未建集合时安全降级
+async function resolveLaneMilvusSearch(collectionName: string, preferredEmbeddingModel?: string) {
+  let milvus = getMilvusInstance({ collectionName });
+  await milvus.connect();
+  const stats = await milvus.getCollectionStats();
+  if (!stats || stats.rowCount === 0) {
+    return null;
+  }
+  const dimension = stats.embeddingDimension || 768;
+  const preferredDim = preferredEmbeddingModel ? getModelDimension(preferredEmbeddingModel) : undefined;
+  const embeddingModelName =
+    preferredEmbeddingModel && preferredDim === dimension
+      ? preferredEmbeddingModel
+      : selectModelByDimension(dimension) || preferredEmbeddingModel || 'nomic-embed-text';
+  if (milvus.getConfig().embeddingDimension !== dimension) {
+    milvus = getMilvusInstance({ collectionName, embeddingDimension: dimension });
+    await milvus.connect();
+  }
+  return {
+    milvus,
+    dimension,
+    embeddingModelName,
+    embeddings: createEmbedding(embeddingModelName),
+  };
+}
 
 // 帮助函数：从 LLM 响应中提取内容
 function extractContent(response: unknown): string {
@@ -268,22 +294,16 @@ export async function* executeLane2(
 
     const retrievalStartTime = Date.now();
     
-    const milvus = getMilvusInstance({ collectionName });
-    await milvus.connect();
-
-    // 获取集合统计信息
-    const stats = await milvus.getCollectionStats();
-    const dimension = stats?.embeddingDimension || 768;
-    const embeddingModelName = selectModelByDimension(dimension) || config.embeddingModel || 'nomic-embed-text';
-
-    console.log(`[Lane 2] 向量维度: ${dimension}, 嵌入模型: ${embeddingModelName}`);
-
-    // 使用统一配置系统创建 Embedding 模型
-    const embeddings = createEmbedding(embeddingModelName);
-
-    const queryVector = await embeddings.embedQuery(query);
-    const searchResults = await milvus.search(queryVector, topK, threshold);
-    const retrievedDocs = searchResults || [];
+    const laneSearch = await resolveLaneMilvusSearch(collectionName, config.embeddingModel);
+    let retrievedDocs: MilvusSearchResult[] = [];
+    if (laneSearch) {
+      console.log(`[Lane 2] 向量维度: ${laneSearch.dimension}, 嵌入模型: ${laneSearch.embeddingModelName}`);
+      const queryVector = await laneSearch.embeddings.embedQuery(query);
+      const searchResults = await laneSearch.milvus.search(queryVector, topK, threshold);
+      retrievedDocs = searchResults || [];
+    } else {
+      console.log(`[Lane 2] 集合 ${collectionName} 暂无向量数据，跳过向量检索`);
+    }
 
     const retrievalTime = Date.now() - retrievalStartTime;
     console.log(`[Lane 2] 检索完成，找到 ${retrievedDocs.length} 条文档，耗时: ${retrievalTime}ms`);
@@ -557,40 +577,28 @@ export async function* executeLane3(
 
     const retrievalStartTime = Date.now();
     
-    const milvus = getMilvusInstance({ collectionName });
-    await milvus.connect();
-
-    const stats = await milvus.getCollectionStats();
-    const dimension = stats?.embeddingDimension || 768;
-    const embeddingModelName = selectModelByDimension(dimension) || config.embeddingModel || 'nomic-embed-text';
-
-    console.log(`[Lane 3] 向量维度: ${dimension}, 嵌入模型: ${embeddingModelName}`);
-
-    // 使用统一配置系统创建 Embedding 模型
-    const embeddings = createEmbedding(embeddingModelName);
-
-    // 多查询检索：原始查询 + 从分析结果提取的子查询
-    const queries = [query];
-    
-    // 尝试从 planResult 提取子查询
-    const subQueries = planResult.split('\n')
-      .filter(line => line.trim() && line.trim().length > 5)
-      .slice(0, 3)
-      .map(line => line.replace(/^[\d\.\-\*]+\s*/, '').trim());
-    
-    if (subQueries.length > 0) {
-      queries.push(...subQueries);
-    }
-
-    console.log(`[Lane 3] 检索查询数: ${queries.length}`);
-
+    const laneSearch = await resolveLaneMilvusSearch(collectionName, config.embeddingModel);
     const allResults: MilvusSearchResult[] = [];
-    for (const q of queries) {
-      const queryVector = await embeddings.embedQuery(q);
-      const results = await milvus.search(queryVector, Math.ceil(topK / queries.length), threshold);
-      if (results) {
-        allResults.push(...results);
+    const queries = [query];
+    if (laneSearch) {
+      console.log(`[Lane 3] 向量维度: ${laneSearch.dimension}, 嵌入模型: ${laneSearch.embeddingModelName}`);
+      const subQueries = planResult.split('\n')
+        .filter(line => line.trim() && line.trim().length > 5)
+        .slice(0, 3)
+        .map(line => line.replace(/^[\d\.\-\*]+\s*/, '').trim());
+      if (subQueries.length > 0) {
+        queries.push(...subQueries);
       }
+      console.log(`[Lane 3] 检索查询数: ${queries.length}`);
+      for (const q of queries) {
+        const queryVector = await laneSearch.embeddings.embedQuery(q);
+        const results = await laneSearch.milvus.search(queryVector, Math.ceil(topK / queries.length), threshold);
+        if (results) {
+          allResults.push(...results);
+        }
+      }
+    } else {
+      console.log(`[Lane 3] 集合 ${collectionName} 暂无向量数据，跳过多路检索`);
     }
 
     // 去重和排序

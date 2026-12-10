@@ -228,10 +228,18 @@ export async function POST(request: NextRequest) {
       throw new Error('无法加载实体抽取模块');
     }
 
-    // 合并配置
+    // 合并配置，并让用户设置的单块超时真实生效到各阶段调用
+    const requestedChunkTimeout = Number(config?.maxChunkTimeout ?? defaultConfig.maxChunkTimeout ?? 60_000);
+    const effectiveChunkTimeout = Number.isFinite(requestedChunkTimeout)
+      ? Math.max(10_000, Math.min(300_000, Math.round(requestedChunkTimeout)))
+      : 60_000;
     const extractionConfig = {
       ...defaultConfig,
       ...config,
+      maxChunkTimeout: effectiveChunkTimeout,
+      chunkTimeoutMs: config?.chunkTimeoutMs ?? effectiveChunkTimeout,
+      llmOperationTimeoutMs: config?.llmOperationTimeoutMs ?? effectiveChunkTimeout,
+      embeddingTimeoutMs: config?.embeddingTimeoutMs ?? Math.max(30_000, effectiveChunkTimeout),
     };
 
     // 开始抽取

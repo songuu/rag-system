@@ -3,7 +3,25 @@ import { getPostgresRuntimeConfig, shouldUsePostgresPersistence } from '../../po
 import { CitationError, citationPartition } from './locator-codec';
 import { issueDocumentAnswerCitations, previewDocumentCitation } from './document-citations';
 import { createDocumentCitationDependencies } from './document-source-authority';
-import { invokePreRouteProviderWithDeadline } from '../retrieval/pre-route-provider-deadline';
+import {
+  invokePreRouteProviderWithDeadline,
+  RagPreRouteProviderBusyError,
+} from '../retrieval/pre-route-provider-deadline';
+
+async function waitForBusySettlement(delayMs: number, signal?: AbortSignal): Promise<void> {
+  signal?.throwIfAborted();
+  await new Promise<void>((resolve, reject) => {
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(signal?.reason ?? new DOMException('Aborted', 'AbortError'));
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve();
+    }, delayMs);
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
+}
 
 async function loadDependencies() {
   const config = getPostgresRuntimeConfig();
@@ -24,9 +42,10 @@ export async function issueRuntimeDocumentCitations(input: Omit<Parameters<typeo
 }) {
   if (!input.graphCitations.diagnostics.citationCount || input.graphCitations.diagnostics.reason === 'configuration-unavailable') return input.graphCitations;
   try {
+    const dependencies = await loadDependencies();
     return await invokePreRouteProviderWithDeadline({
-      operationKey: 'citation-issue:' + citationPartition(input.security), timeoutMs: 5000, signal: input.signal,
-      invoke: async signal => issueDocumentAnswerCitations({ ...input, signal, dependencies: await loadDependencies() }),
+      operationKey: 'citation-issue:' + citationPartition(input.security), timeoutMs: 10000, signal: input.signal,
+      invoke: async signal => issueDocumentAnswerCitations({ ...input, signal, dependencies }),
     });
   } catch {
     input.signal?.throwIfAborted();
@@ -38,8 +57,21 @@ export async function issueRuntimeDocumentCitations(input: Omit<Parameters<typeo
 }
 
 export async function previewRuntimeDocumentCitation(input: Omit<Parameters<typeof previewDocumentCitation>[0], 'dependencies'>) {
-  return invokePreRouteProviderWithDeadline({
-    operationKey: 'document-citation-preview:' + citationPartition(input.security), timeoutMs: 5000, signal: input.signal,
-    invoke: async signal => previewDocumentCitation({ ...input, signal, dependencies: await loadDependencies() }),
-  });
+  const dependencies = await loadDependencies();
+  const operationKey = 'document-citation-preview:' + citationPartition(input.security);
+  const retryDelaysMs = [100, 250];
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await invokePreRouteProviderWithDeadline({
+        operationKey, timeoutMs: 10000, signal: input.signal,
+        invoke: async signal => previewDocumentCitation({ ...input, signal, dependencies }),
+      });
+    } catch (error) {
+      if (error instanceof RagPreRouteProviderBusyError && attempt < retryDelaysMs.length) {
+        await waitForBusySettlement(retryDelaysMs[attempt], input.signal);
+        continue;
+      }
+      throw error;
+    }
+  }
 }

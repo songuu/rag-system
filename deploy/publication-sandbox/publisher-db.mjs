@@ -2,6 +2,8 @@ import pg from 'pg';
 import { readSandboxConfig } from './sandbox.mjs';
 
 const PUBLICATION_FUNCTIONS = [
+  'rag_begin_publication_claim(uuid,text,text[])',
+  'rag_publish_publication_claim(uuid,bigint,bigint,uuid,text,text)',
   'rag_publication_control(text,text,text,text,jsonb)',
   'rag_stage_publication_asset(text,text,text,bigint,bigint,uuid,text,text,text,bytea,bytea,jsonb)',
   'rag_read_staged_publication_asset(text,text,text,bigint,bigint,uuid,text)',
@@ -42,8 +44,8 @@ export async function grantSandboxPublisher(id) {
   try {
     const selected = await client.query("select current_database() as name, to_regclass('public.rag_schema_migrations') as ledger");
     if (selected.rows[0]?.name !== (config.database ?? 'publication_sandbox') || !selected.rows[0]?.ledger) throw new Error('Sandbox schema is unavailable.');
-    const latest = await client.query("select name from public.rag_schema_migrations where version='0023'");
-    if (latest.rowCount !== 1) throw new Error('Sandbox migration 0023 is required.');
+    const latest = await client.query("select name from public.rag_schema_migrations where version='0036'");
+    if (latest.rowCount !== 1) throw new Error('Sandbox migration 0036 is required.');
     await client.query('begin');
     try {
       await client.query('grant usage on schema public to pub_publisher');
@@ -54,6 +56,8 @@ export async function grantSandboxPublisher(id) {
         // Signatures are a fixed internal allowlist, never user-supplied SQL.
         await client.query(`grant execute on function public.${signature} to pub_publisher`);
       }
+      await client.query('grant execute on function public.rag_lock_knowledge_config(text,text,boolean), public.rag_lock_ingestion_authorization(text,text,text,text) to pub_publisher');
+      await client.query('grant select on table public.knowledge_base_config_heads, public.knowledge_base_config_revisions to pub_publisher');
       for (const signature of APP_QUEUE_FUNCTIONS) await client.query(`grant execute on function public.${signature} to pub_app`);
       const check = await client.query(`select
         has_function_privilege('pub_app', 'public.rag_record_publication_seal(text,text,text,bigint,bigint,uuid,text,text,text,text,text,text,text,text)', 'EXECUTE') as app_seal,

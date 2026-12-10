@@ -10,6 +10,7 @@ export interface AskAnswerDelta { requestId: string; sequence: number; text: str
 export async function readAskProgressResponse(response: Response, options: {
   signal?: AbortSignal; onProgress?: (event: AskProgress) => void;
   onAnswerDelta?: (event: AskAnswerDelta) => void;
+  onDraftRetract?: (reason: string) => void;
 } = {}): Promise<Response> {
   options.signal?.throwIfAborted();
   if (!response.headers.get('content-type')?.includes('text/event-stream')) return response;
@@ -33,6 +34,8 @@ export async function readAskProgressResponse(response: Response, options: {
       // Preserve CRLF across arbitrary network chunk boundaries.
       let boundary: RegExpExecArray | null;
       while ((boundary = /\r?\n\r?\n/u.exec(buffer))) {
+        // A callback can cancel while more frames are already buffered.
+        options.signal?.throwIfAborted();
         const frame = buffer.slice(0, boundary.index);
         buffer = buffer.slice(boundary.index + boundary[0].length);
         const lines = frame.split(/\r?\n/u);
@@ -81,6 +84,31 @@ export async function readAskProgressResponse(response: Response, options: {
           || Array.isArray(payload.body) || (event === 'result') !== (Number(payload.status) < 400)) {
           throw new Error('响应流终态无效。');
         }
+        // Older terminals omit this field; an explicit identity must still
+        // belong to the stream that the client accepted.
+        if (requestId && Object.hasOwn(payload.body, 'requestId')
+          && (payload.body as Record<string, unknown>).requestId !== requestId) {
+          throw new Error('响应流请求身份无效。');
+        }
+        options.signal?.throwIfAborted();
+        const bodyRecord = payload.body as Record<string, unknown>;
+        if (event === 'error') {
+          options.onDraftRetract?.(typeof bodyRecord.code === 'string' ? bodyRecord.code : 'stream_error');
+        } else {
+          const validation = bodyRecord.validation;
+          if (
+            validation
+            && typeof validation === 'object'
+            && !Array.isArray(validation)
+            && ((validation as Record<string, unknown>).shouldRetractDraft === true
+              || (validation as Record<string, unknown>).passed === false)
+          ) {
+            const reason = typeof (validation as Record<string, unknown>).reason === 'string'
+              ? String((validation as Record<string, unknown>).reason)
+              : 'validation_failed';
+            options.onDraftRetract?.(reason);
+          }
+        }
         return Response.json(payload.body, { status: Number(payload.status), headers: {
           'cache-control': 'no-store', ...(typeof payload.timing === 'string' ? { 'server-timing': payload.timing } : {}),
         } });
@@ -91,5 +119,7 @@ export async function readAskProgressResponse(response: Response, options: {
     options.signal?.removeEventListener('abort', cancel);
     await reader.cancel().catch(() => {});
     reader.releaseLock();
+    // Cancellation during asynchronous cleanup also revokes a computed result.
+    options.signal?.throwIfAborted();
   }
 }

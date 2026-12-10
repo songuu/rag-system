@@ -1,5 +1,5 @@
 import { NextRequest } from 'next/server';
-import { canRagRole, resolveRagSecurityContext } from '@/lib/security/request-context';
+import { canRagCapability, resolveRagSecurityContext } from '@/lib/security/request-context';
 import { runtimeJson, runtimeSecurityResponse } from '@/lib/security/runtime-response';
 import { getModelFactory, getConfigSummary } from '@/lib/model-config';
 import type { ModelProvider, ModelType } from '@/lib/model-config';
@@ -16,7 +16,7 @@ import { validateRuntimeModelAllowlistCoherence } from '@/lib/security/request-v
 export async function GET(request: NextRequest) {
   try {
     const context = await resolveRagSecurityContext(request);
-    const canManage = canRagRole(context.role, 'manage-runtime');
+    const canManage = canRagCapability(context, 'manage-runtime');
     const factory = getModelFactory();
     const summary = getConfigSummary();
     const validation = factory.validateConfig();

@@ -1,9 +1,22 @@
 import assert from 'node:assert/strict';
 import { registerHooks } from 'node:module';
+import { AsyncLocalStorage } from 'node:async_hooks';
+import { randomUUID } from 'node:crypto';
 import test from 'node:test';
 
+const recordRunContext = new AsyncLocalStorage();
+globalThis.__t10d2bRunnerRecordPort = {
+  createRun: () => Object.freeze({ runId: randomUUID() }),
+  withRun: (handle, work) => recordRunContext.run(handle, work),
+};
 registerHooks({
   resolve(specifier, context, nextResolve) {
+    if (specifier === '../../documents/retrieval-record-eval-context') return {
+      shortCircuit: true, url: 'data:text/javascript,' + encodeURIComponent(`
+        export const createEvalRetrievalRecordRun = () => globalThis.__t10d2bRunnerRecordPort.createRun();
+        export const withEvalRetrievalRecordRun = (handle, work) => globalThis.__t10d2bRunnerRecordPort.withRun(handle, work);
+      `),
+    };
     try {
       return nextResolve(specifier, context);
     } catch (error) {
@@ -16,6 +29,37 @@ registerHooks({
 });
 
 const { runRagEval } = await import('./runner.ts');
+
+test('server run UUID exists before dispatch and binds all sequential samples independently of report labels', async () => {
+  const observed = [];
+  const target = { id: 'record-run-binding', async run({ evalCase }) {
+    const handle = recordRunContext.getStore();
+    assert.ok(handle, 'target dispatch must run inside its server-owned run');
+    assert.match(handle.runId, /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+    await Promise.resolve();
+    assert.equal(recordRunContext.getStore(), handle);
+    observed.push(handle);
+    return targetResult(evalCase.query === 'alpha?' ? 'alpha' : 'noise', evalCase.query === 'unknown?');
+  } };
+  const label = 'caller-report-label';
+  const first = await runRagEval(createDataset(), target, { runId: label });
+  const second = await runRagEval(createDataset(), target, { runId: label });
+  assert.equal(first.summary.failedCases, 0); assert.equal(second.summary.failedCases, 0);
+  assert.equal(observed.length, 4); assert.equal(observed[0], observed[1]); assert.equal(observed[2], observed[3]);
+  assert.notEqual(observed[0].runId, observed[2].runId); assert.notEqual(observed[0].runId, label);
+  assert.equal(first.runId, label); assert.equal(second.runId, label);
+  assert.equal(recordRunContext.getStore(), undefined);
+});
+
+test('default report runId is the server UUID already selected before the first actual sample', async () => {
+  const observed = [];
+  const report = await runRagEval(createDataset(), { id: 'default-record-run', async run({ evalCase }) {
+    observed.push(recordRunContext.getStore()?.runId);
+    return targetResult(evalCase.query === 'alpha?' ? 'alpha' : 'noise', evalCase.query === 'unknown?');
+  } });
+  assert.equal(report.summary.failedCases, 0); assert.equal(observed.length, 2);
+  assert.ok(observed[0]); assert.equal(report.runId, observed[0]); assert.equal(observed[0], observed[1]);
+});
 
 test('runRagEval records identity, metrics, usage, and deterministic metadata', async () => {
   const clockValues = [new Date('2026-07-15T01:00:00.000Z'), new Date('2026-07-15T01:00:01.000Z')];

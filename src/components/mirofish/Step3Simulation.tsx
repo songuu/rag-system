@@ -1,5 +1,7 @@
 'use client';
 
+import { ragAuthFetch as fetch } from '@/lib/security/auth-client';
+
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { NativeSimulationSnapshot, SimulationActionEvent } from '@/lib/mirofish/simulation-policy';
 import type { SimulationPost,SimulationStatus } from '@/lib/mirofish/types';

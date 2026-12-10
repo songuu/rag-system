@@ -25,6 +25,15 @@ export class PromptOptimizerOutputLimitError extends Error {
   }
 }
 
+export class PromptOptimizerUpstreamError extends Error {
+  readonly status: number;
+  constructor(message: string, status = 502) {
+    super(message);
+    this.name = 'PromptOptimizerUpstreamError';
+    this.status = status;
+  }
+}
+
 export function resolveProviderRuntime(profile: ModelProfileRuntimeInput, env: Environment = process.env) {
   const production = env.NODE_ENV === 'production';
   let baseUrl: string;
@@ -40,6 +49,9 @@ export function resolveProviderRuntime(profile: ModelProfileRuntimeInput, env: E
     baseUrl = profile.baseUrl || 'http://127.0.0.1:11434/v1';
     const url = checkedUrl(baseUrl);
     if (!['localhost', '127.0.0.1', '::1', '[::1]', 'host.docker.internal'].includes(url.hostname)) throw new Error('Ollama endpoint must use a loopback address or host.docker.internal.');
+    if (url.pathname === '/' || url.pathname === '') {
+      baseUrl = `${url.origin}/v1`;
+    }
   } else {
     if (!profile.baseUrl) throw new Error('Compatible provider requires a base URL.');
     baseUrl = profile.baseUrl;
@@ -86,19 +98,19 @@ export async function requestOptimization(
         ...(isOfficialDeepSeek ? { thinking: { type: 'disabled' } } : {}),
         ...(profile.provider === 'openai' ? { response_format: { type: 'json_object' } } : {}) }),
     });
-    if (!response.ok) throw new Error(`Prompt optimizer model request failed with status ${response.status}.`);
+    if (!response.ok) throw new PromptOptimizerUpstreamError(`Prompt optimizer model request failed with status ${response.status}.`, response.status === 404 ? 502 : 502);
     const responseText = await response.text();
-    if (new TextEncoder().encode(responseText).byteLength > 2 * 1024 * 1024) throw new Error('Prompt optimizer model response is too large.');
+    if (new TextEncoder().encode(responseText).byteLength > 2 * 1024 * 1024) throw new PromptOptimizerUpstreamError('Prompt optimizer model response is too large.', 502);
     let payload: { choices?: Array<{ finish_reason?: unknown; message?: { content?: unknown } }> };
-    try { payload = JSON.parse(responseText); } catch { throw new Error('Prompt optimizer model returned invalid JSON.'); }
+    try { payload = JSON.parse(responseText); } catch { throw new PromptOptimizerUpstreamError('Prompt optimizer model returned invalid JSON.', 502); }
     const choice = payload?.choices?.[0];
     // Even parseable JSON can be incomplete: never persist a truncated answer.
     if (choice?.finish_reason === 'length') throw new PromptOptimizerOutputLimitError();
     const content = choice?.message?.content;
-    if (typeof content !== 'string' || !content.trim()) throw new Error('Prompt optimizer model returned no content.');
+    if (typeof content !== 'string' || !content.trim()) throw new PromptOptimizerUpstreamError('Prompt optimizer model returned no content.', 502);
     return content;
   } catch (error) {
-    if (error instanceof Error && error.name === 'AbortError') throw new Error('Prompt optimizer model request timed out.');
+    if (error instanceof Error && error.name === 'AbortError') throw new PromptOptimizerUpstreamError('Prompt optimizer model request timed out.', 504);
     throw error;
   } finally { clearTimeout(configuredTimeout); activeOptimizationRequests -= 1; }
 }

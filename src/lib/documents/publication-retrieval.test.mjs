@@ -17,15 +17,118 @@ const { canonicalJson } = await import('../rag/eval/canonical-json.ts');
 const scope = { tenantId: 'tenant-a', corpusId: 'corpus-a', enforceIsolation: true, allowedTrustLevels: ['external'] };
 const sha = value => `sha256:${createHash('sha256').update(value).digest('hex')}`;
 const diagnostic = `sha256:${'a'.repeat(64)}`;
-const marker = 'a'.repeat(64);
+test('configured candidate depths, dense gates and unsupported Chinese profiles are enforced by the shared retriever',async()=>{
+  const {parsePublicationRetrievalPolicy}=await import('./publication-retrieval-policy.ts');
+  const f=fixture();
+  const retrievalPolicy=parsePublicationRetrievalPolicy({denseCandidateK:8,lexicalCandidateK:6,threshold:{stage:'dense',value:.95}},1);
+  const result=await retrievePublicationCorpus({...f,scope,query:'source',topK:1,retrievalPolicy});
+  assert.equal(f.state.milvusRequest.limit,8);assert.equal(f.state.esRequest.size,6);
+  assert.equal(result.ranking.length,1);assert.equal(result.ranking[0].denseRank,undefined);assert.equal(result.ranking[0].lexicalRank,1);
+  assert.equal(result.candidateDepthPerDocument,8);
+  await assert.rejects(retrievePublicationCorpus({...f,scope,query:'source',topK:1,retrievalPolicy:{...retrievalPolicy,lexicalProfile:'cjk-smartcn'}}),/Chinese lexical profile/);
+});
 
-function fixture(documentId = 'doc-a', model = 'test') {
+test('shared corpus returns the trusted fusion pool before final rerank instead of truncating to answer Top K',async()=>{
+  const {parsePublicationRetrievalPolicy}=await import('./publication-retrieval-policy.ts');
+  const f=corpusFixture(),retrievalPolicy=parsePublicationRetrievalPolicy({denseCandidateK:3,lexicalCandidateK:2},1);
+  const result=await retrievePublicationCorpus({...f.input,topK:1,retrievalPolicy,rankingLimit:3});
+  assert.equal(result.ranking.length,2);
+  assert.equal(result.candidateDepthPerDocument,3);
+  assert.deepEqual(result.candidateStages.map(s=>s.stage),['dense','lexical','fusion']);
+  assert.equal(result.candidateStages[0].totalCount,2);assert.equal(result.candidateStages[2].retainedCount,2);
+  assert.ok(result.candidateStages.flatMap(s=>s.candidates).every(row=>typeof row.documentVersion==='string'&&row.documentVersion.length>0));
+  assert.equal((await retrievePublicationCorpus({...f.input,topK:1,retrievalPolicy})).ranking.length,1);
+  const rerankPolicy={...retrievalPolicy,threshold:{stage:'rerank',value:2.5}};
+  assert.equal((await retrievePublicationCorpus({...f.input,topK:1,retrievalPolicy:rerankPolicy,rankingLimit:3})).ranking.length,2);
+  for(const rankingLimit of [0,101,1.5])await assert.rejects(retrievePublicationCorpus({...f.input,topK:1,retrievalPolicy,rankingLimit}),/ranking limit/);
+  await assert.rejects(retrievePublicationCorpus({...f.input,rankingLimit:3}),/ranking limit/);
+});
+const marker = 'a'.repeat(64);
+function authority(view,events=[]) {
+  const pins=new Map();
+  return {async query(sql,args){
+    if(sql.includes('rag_acquire_publication_reader_pin')){
+      const bindings=JSON.parse(args[3]),count=new Set(bindings.flatMap(d=>d.resources.map(r=>JSON.stringify(r)))).size;
+      pins.set(args[0],count);events.push(['pin-acquire',args[0]]);
+      return {rows:[{result:{pinId:args[0],kind:'reader',state:'active',resourceCount:count,physicalDeletionAuthorized:false}}],rowCount:1};
+    }
+    if(sql.includes('rag_finish_publication_reader_pin')){
+      events.push([args[3]?'pin-release':'pin-unknown',args[0]]);
+      return {rows:[{result:{pinId:args[0],kind:'reader',state:args[3]?'released':'unknown',resourceCount:pins.get(args[0])??0,physicalDeletionAuthorized:false}}],rowCount:1};
+    }
+    return {rows:[{view:typeof view==='function'?view():view}],rowCount:1};
+  }};
+}
+
+test('custom manifest filters exclude before providers and reject undeclared fields before lookup',async()=>{
+  const fields=[{name:'department',type:'string',required:true}];
+  const f=fixture('doc-a','test',{department:'engineering'});
+  const allowed=await retrievePublicationCorpus({...f,scope,query:'source',topK:1,metadataFields:fields,
+    metadataFilter:[{field:'department',operator:'eq',value:'engineering'}]});
+  assert.equal(allowed.ranking.length,1);
+  const expectedId=JSON.parse(f.state.view.documents[0].milvusManifestJson)[0].chunkId;
+  assert.deepEqual(f.state.milvusRequest.exprValues.chunkIds0,[expectedId]);
+  assert.ok(JSON.stringify(f.state.esRequest).includes(expectedId));
+  const excluded=fixture('doc-a','test',{department:'finance'});
+  assert.deepEqual((await retrievePublicationCorpus({...excluded,scope,query:'source',topK:1,metadataFields:fields,
+    metadataFilter:[{field:'department',operator:'eq',value:'engineering'}]})).ranking,[]);
+  assert.deepEqual(excluded.state.calls,[]);
+  await assert.rejects(retrievePublicationCorpus({...excluded,scope,query:'source',topK:1,
+    metadataFilter:[{field:'department',operator:'eq',value:'engineering'}]}),e=>e.status===422);
+});
+
+test('metadata exclusions happen before providers and never fall back to unfiltered candidates',async()=>{
+  const f=fixture();
+  const result=await retrievePublicationCorpus({...f,scope,query:'source',topK:1,
+    metadataFilter:[{field:'filename',operator:'eq',value:'not-visible.pdf'}]});
+  assert.deepEqual(result.ranking,[]);assert.deepEqual(f.state.calls,[]);assert.equal(f.state.embedding,undefined);
+  const selected=await retrievePublicationCorpus({...f,scope,query:'source',topK:1,
+    metadataFilter:[{field:'filename',operator:'eq',value:'a.txt'},{field:'file_type',operator:'eq',value:'text'}]});
+  assert.equal(selected.ranking.length,1);
+  const missingPage=fixture();
+  assert.deepEqual((await retrievePublicationCorpus({...missingPage,scope,query:'source',topK:1,
+    metadataFilter:[{field:'page_number',operator:'eq',value:1}]})).ranking,[]);
+  assert.deepEqual(missingPage.state.calls,[]);
+  await assert.rejects(retrievePublicationCorpus({...f,scope,query:'source',topK:1,
+    metadataFilter:[{field:'tenant_id',operator:'eq',value:'tenant-b'}]}));
+});
+
+test('page metadata narrows both provider whitelists before ranking, and excluded backend rows fail closed',async()=>{
+  const f=fixture(),document=f.state.view.documents[0];
+  const asset=preparePublicationAsset({...scope,documentId:'doc-a',sourceBytes:Buffer.from('source'),sourceIdentityBytes:Buffer.from('source'),
+    originalName:'a.txt',contentType:'text/plain',sourceKind:'text',embedding:{model:'test',revision:'1',dimension:2,indexSchema:'milvus-publication/v1'},
+    splitter:{name:'test',revision:'1',chunkSize:10,chunkOverlap:0},
+    chunks:[1,2].map((page,chunkIndex)=>({chunkIndex,page,content:'source',trustLevel:'external',source:'a.txt',startOffset:0,endOffset:6,metadata:{source:'a.txt'},embedding:[0.25,0.5]}))});
+  const rows=[0,1].map(chunkIndex=>createPublicationChunk(scope,{documentId:'doc-a',generation:1,documentVersion:asset.contentVersion,
+    chunkIndex,content:'source',trustLevel:'external',embedding:[0.25,0.5]},2));
+  const lexical=rows.map(row=>({chunk_id:row.id,tenant_id:scope.tenantId,corpus_id:scope.corpusId,document_id:'doc-a',
+    document_version:asset.contentVersion,publication_generation:'1',trust_level:'external',content:'source',source:'a.txt',start_offset:0,end_offset:6,metadata:{source:'a.txt'}}));
+  const descriptors=JSON.parse(asset.manifestJson).chunks;
+  const m=canonicalJson(rows.map((row,index)=>({...publicationManifestEntry(row),chunkId:row.id,descriptorDigest:descriptors[index].descriptorDigest})));
+  const e=canonicalJson(rows.map((row,index)=>({chunkIndex:index,chunkId:row.id,digest:generationDocumentDigest(lexical[index]),descriptorDigest:descriptors[index].descriptorDigest})));
+  Object.assign(document,{contentVersion:asset.contentVersion,manifestJson:asset.manifestJson,manifestDigest:asset.manifestDigest,
+    descriptors:JSON.parse(asset.chunksJson).map(c=>c.descriptorJson),milvusManifestJson:m,milvusManifestDigest:sha(m),elasticsearchManifestJson:e,elasticsearchManifestDigest:sha(e)});
+  const dense=f.milvus.search,keyword=f.elasticsearch.search;
+  f.milvus.search=async request=>{const result=await dense(request);result.results=[{...rows[1],score:0.9}];return result;};
+  f.elasticsearch.search=async request=>{const result=await keyword(request);result.hits.hits=[{_id:createHash('sha256').update(JSON.stringify([scope.tenantId,scope.corpusId,'doc-a','1',rows[1].id])).digest('hex'),_score:1,_source:lexical[1]}];return result;};
+  const input={...f,scope,query:'source',topK:1,metadataFilter:[{field:'page_number',operator:'eq',value:2}]};
+  const result=await retrievePublicationCorpus(input);
+  assert.equal(result.ranking[0].chunkId,rows[1].id);
+  for(const request of [f.state.milvusRequest,f.state.esRequest.query]){
+    assert.ok(JSON.stringify(request).includes(rows[1].id));assert.equal(JSON.stringify(request).includes(rows[0].id),false);
+  }
+  assert.equal(f.state.milvusRequest.exprValues.tenantId,scope.tenantId);
+  f.milvus.search=async request=>{const result=await dense(request);result.results=[{...rows[0],score:0.99}];return result;};
+  await assert.rejects(retrievePublicationCorpus(input));
+});
+
+function fixture(documentId = 'doc-a', model = 'test',documentMetadata) {
   const suffix = createHash('sha256').update(documentId).digest('hex').slice(0, 32);
   const indexName = `codex-generation-seal-${documentId === 'doc-a' ? 'a'.repeat(32) : documentId === 'doc-b' ? 'b'.repeat(32) : suffix}`;
   const collection = documentId === 'doc-a' ? 'rag_publication_a' : documentId === 'doc-b' ? 'rag_publication_b' : `rag_publication_${suffix}`;
   const collectionId = documentId === 'doc-a' ? '100' : documentId === 'doc-b' ? '101' : String(1000 + Number.parseInt(suffix.slice(0, 8), 16));
   const asset = preparePublicationAsset({ ...scope, documentId, sourceBytes: Buffer.from('source'),
-    sourceIdentityBytes: Buffer.from('source'), originalName: 'a.txt', contentType: 'text/plain', sourceKind: 'text',
+    sourceIdentityBytes: Buffer.from('source'), originalName: 'a.txt', contentType: 'text/plain', sourceKind: 'text', documentMetadata,
     embedding: { model, revision: '1', dimension: 2, indexSchema: 'milvus-publication/v1' },
     splitter: { name: 'test', revision: '1', chunkSize: 10, chunkOverlap: 0 },
     chunks: [{ chunkIndex: 0, content: 'source', trustLevel: 'external', source: 'a.txt',
@@ -46,12 +149,13 @@ function fixture(documentId = 'doc-a', model = 'test') {
     descriptors: JSON.parse(asset.chunksJson).map(item => item.descriptorJson),
     milvusManifestJson, milvusManifestDigest: sha(milvusManifestJson), elasticsearchManifestJson, elasticsearchManifestDigest: sha(elasticsearchManifestJson),
     collection, collectionId, milvusConfigurationDigest: diagnostic, milvusEvidenceDigest: diagnostic,
-    milvusVerifiedAt: '2026-01-01T00:00:00Z', indexName, indexUuid: 'uuid_1', ownerMarker: marker,
+    milvusVerifiedAt: '2026-01-01T00:00:00Z', indexName, indexUuid: documentId === 'doc-a' ? 'uuid_1' : 'uuid_'+suffix, ownerMarker: marker,
     elasticsearchConfigurationDigest: diagnostic, elasticsearchEvidenceDigest: diagnostic, elasticsearchVerifiedAt: '2026-01-01T00:00:00Z',
   }] };
   const esId = createHash('sha256').update(JSON.stringify([scope.tenantId, scope.corpusId, documentId, '1', chunk.id])).digest('hex');
-  const state = { view, indexUuid: 'uuid_1', collectionId, blocked: true, calls: [], scope };
-  const pg = { query: async () => ({ rows: [{ view: state.view }], rowCount: 1 }) };
+  const state = { view, indexUuid: documentId === 'doc-a' ? 'uuid_1' : 'uuid_'+suffix, collectionId, blocked: true, calls: [], scope };
+  state.pinEvents=[];
+  const pg = authority(()=>state.view,state.pinEvents);
   const elasticsearch = {
     indices: { get: async () => { state.calls.push('es-identity'); return { [indexName]: {
       aliases: {}, mappings: { _meta: { generation_owner: marker } }, settings: { index: { uuid: state.indexUuid, blocks: { write: state.blocked } } },
@@ -109,7 +213,7 @@ function corpusFixture(documents = [fixture(), fixture('doc-b')]) {
     return document.milvus[method](request);
   }]));
   return { documents, calls, input: { scope, query: 'source', topK: 2, strategy: 'hybrid',
-    pg: { query: async () => ({ rows: [{ view }], rowCount: 1 }) }, elasticsearch, milvus,
+    pg: authority(view), elasticsearch, milvus,
     embedding: async () => [0.25, 0.5] } };
 }
 
@@ -128,7 +232,7 @@ test('corpus retrieval exposes only its own issued view and preserves final fres
   let notifications = 0;
   let reads = 0;
   const originalQuery = fixtureInput.pg.query;
-  fixtureInput.pg.query = async (...args) => { reads++; return originalQuery(...args); };
+  fixtureInput.pg.query = async (...args) => { if(args[0].includes('rag_read_publication_view'))reads++; return originalQuery(...args); };
   const result = await retrievePublicationCorpus({ ...fixtureInput, scope, query: 'query', topK: 5,
     view: { tenantId: 'other-tenant', digest: 'forged' } }, view => {
     notifications++;
@@ -407,7 +511,7 @@ test('a pending post-fence retains the request through cancellation and avoids a
   let release, entered, reads = 0, rounds = 0;
   const gate = new Promise(resolve => { release = resolve; });
   const started = new Promise(resolve => { entered = resolve; });
-  f.input.pg.query = async (...args) => { reads++; return query(...args); };
+  f.input.pg.query = async (...args) => { if(args[0].includes('rag_read_publication_view'))reads++; return query(...args); };
   f.input.elasticsearch.indices.get = async request => {
     const result = await original(request);
     if (++rounds === 2) { entered(); await gate; }
@@ -429,7 +533,7 @@ test('shared physical fences do not replace the final authorized publication vie
   let reads = 0;
   f.input.pg.query = async (...args) => {
     const result = await query(...args);
-    if (++reads === 1) return result;
+    if (!args[0].includes('rag_read_publication_view') || ++reads === 1) return result;
     const changed = structuredClone(result);
     changed.rows[0].view.documents[0].revision = '2';
     return changed;
@@ -498,7 +602,7 @@ test('multi-document retrieval rejects incompatible model spaces before provider
   const b = fixture('doc-b', 'other-model');
   const combined = { ...a.state.view, documents: [...a.state.view.documents, ...b.state.view.documents] };
   let reads = 0;
-  const pg = { query: async () => { reads++; return { rows: [{ view: combined }], rowCount: 1 }; } };
+  const raw=authority(combined); const pg={query:async(...args)=>{if(args[0].includes('rag_read_publication_view'))reads++;return raw.query(...args);}};
   const elasticsearch = {
     indices: { get: request => request.index.endsWith('a'.repeat(32)) ? a.elasticsearch.indices.get(request) : b.elasticsearch.indices.get(request) },
     search: request => request.index.endsWith('a'.repeat(32)) ? a.elasticsearch.search(request) : b.elasticsearch.search(request),
@@ -525,7 +629,7 @@ test('same-model documents use global semantic scores', async () => {
   const a = fixture();
   const b = fixture('doc-b');
   const view = { ...a.state.view, documents: [...a.state.view.documents, ...b.state.view.documents] };
-  const pg = { query: async () => ({ rows: [{ view }], rowCount: 1 }) };
+  const pg = authority(view);
   const elasticsearch = { indices: { get: request => readFixtureMetadata([a, b], request) },
   search: request => request.index.endsWith('a'.repeat(32)) ? a.elasticsearch.search(request) : b.elasticsearch.search(request) };
   const milvus = {
@@ -580,7 +684,7 @@ test('a failed document worker waits for another document search to settle', asy
   const a = fixture(), b = fixture('doc-b'), failure = new Error('fixture document failure');
   const view = { ...a.state.view, documents: [...a.state.view.documents, ...b.state.view.documents] };
   let release; const gate = new Promise(resolve => { release = resolve; });
-  const pg = { query: async () => ({ rows: [{ view }], rowCount: 1 }) };
+  const pg = authority(view);
   const elasticsearch = { indices: { get: request => readFixtureMetadata([a, b], request) }, search: async () => { throw new Error('semantic only'); } };
   const milvus = {
     describeCollection: request => request.collection_name.endsWith('_a') ? a.milvus.describeCollection(request) : b.milvus.describeCollection(request),
@@ -599,7 +703,7 @@ test('a failed document worker waits for another document search to settle', asy
 test('follow-up limits query bytes and number of searches before any IO', async () => {
   const f = fixture();
   let reads = 0;
-  const pg = { query: async (...args) => { reads++; return f.pg.query(...args); } };
+  const pg = { query: async (...args) => { if(args[0].includes('rag_read_publication_view'))reads++; return f.pg.query(...args); } };
   const retriever = await openPublicationRetriever({ scope, ...f, pg });
   const before = reads;
   await assert.rejects(retriever.search({ query: 'x'.repeat(2049), topK: 1 }), /request|budget/i);
@@ -615,7 +719,7 @@ test('follow-up expiration is checked before IO', async t => {
   t.mock.method(performance, 'now', () => now);
   const f = fixture();
   let reads = 0;
-  const pg = { query: async (...args) => { reads++; return f.pg.query(...args); } };
+  const pg = { query: async (...args) => { if(args[0].includes('rag_read_publication_view'))reads++; return f.pg.query(...args); } };
   const retriever = await openPublicationRetriever({ scope, ...f, pg });
   now += 30_001;
   const before = reads;
@@ -709,7 +813,7 @@ test('follow-up inputs cannot replace the server-owned scope, clients, or embedd
 test('multi-index search uses global DFS ranks and rejects wrong index provenance', async () => {
   const a = fixture(); const b = fixture('doc-b');
   const view = { ...a.state.view, documents: [...a.state.view.documents, ...b.state.view.documents] };
-  const pg = { query: async () => ({ rows: [{ view }], rowCount: 1 }) };
+  const pg = authority(view);
   let captured; let forged = false;
   const elasticsearch = { indices: { get: async req => {
     const names = Array.isArray(req.index) ? req.index : [req.index];
@@ -800,7 +904,7 @@ test('isolated ES and Milvus execute multi-index retrieval with reader identitie
     }
     const [a,b] = assets;
     const view = { ...a.fixture.state.view, documents: [a.fixture.state.view.documents[0], b.fixture.state.view.documents[0]] };
-    const pg = { query: async () => ({ rows: [{ view }], rowCount: 1 }) };
+    const pg = authority(view);
     const options = { scope, query: 'source', topK: 2, pg, elasticsearch: esReader, milvus: reader, embedding: async () => [0.25, 0.5] };
     for (const strategy of ['keyword', 'semantic', 'hybrid']) {
       const result = await retrievePublicationCorpus({ ...options, strategy });
@@ -835,7 +939,7 @@ test('isolated ES and Milvus execute multi-index retrieval with reader identitie
 test('global search is bracketed by physical index checks when a query is delayed', async () => {
   const a = fixture(); const b = fixture('doc-b');
   const view = { ...a.state.view, documents: [...a.state.view.documents, ...b.state.view.documents] };
-  const pg = { query: async () => ({ rows: [{ view }], rowCount: 1 }) };
+  const pg = authority(view);
   let start; const started = new Promise(resolve => { start = resolve; });
   let release; const delayed = new Promise(resolve => { release = resolve; });
   let checked; const checkedBeforeMutation = new Promise(resolve => { checked = resolve; });
@@ -860,3 +964,5 @@ test('global search is bracketed by physical index checks when a query is delaye
   await assert.rejects(pending, /identity/i);
   assert.deepEqual(counts, { a: 2, b: 2 });
 });
+
+test('provider work is protected by an authority pin and failed admission dispatches nothing',async()=>{const f=fixture();await retrievePublicationCorpus({...f,scope,query:'source',topK:1});assert.deepEqual(f.state.pinEvents.map(e=>e[0]),['pin-acquire','pin-release']);const blocked=fixture(),query=blocked.pg.query;blocked.pg.query=async(sql,args)=>{if(sql.includes('rag_acquire_publication_reader_pin'))throw Object.assign(new Error('resource fenced'),{code:'P0001'});return query(sql,args);};await assert.rejects(retrievePublicationCorpus({...blocked,scope,query:'source',topK:1}));assert.deepEqual(blocked.state.calls,[]);});

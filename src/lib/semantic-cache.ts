@@ -226,6 +226,10 @@ function resolveCacheIdentityKey(identity?: RagCacheIdentity): string {
   ) {
     throw new Error('SemanticCache received an invalid versioned cache identity.');
   }
+  const accessMode = (process.env.RAG_ACCESS_MODE || process.env.RAG_AUTH_MODE || 'local-dev').trim().toLowerCase();
+  if (accessMode === 'oidc' && (typeof identity.components?.actorId !== 'string' || !identity.components.actorId.trim())) {
+    throw new Error('SemanticCache requires an actor-bound cache identity in OIDC mode.');
+  }
   const verifiedIdentity = createRagCacheIdentity(identity.components);
   if (verifiedIdentity.key !== identity.key) {
     throw new Error(

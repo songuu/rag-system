@@ -49,6 +49,75 @@ function request(question, authorized = true, options = {}) {
   });
 }
 
+// Next's app-route handler proxies requests and binds getters/methods to the
+// original target. Native Request's private slots do not belong to this proxy.
+function frameworkRequest(target) {
+  return new Proxy(target, { get(request, property) {
+    const value = Reflect.get(request, property, request);
+    return typeof value === 'function' ? value.bind(request) : value;
+  } });
+}
+
+async function terminalResponse(response, streaming) {
+  if (!streaming) return { status: response.status, body: await response.json() };
+  assert.equal(response.headers.get('content-type'), 'text/event-stream; charset=utf-8');
+  const frames = (await response.text()).split('\n\n');
+  const terminal = frames.find(frame => /^event: (result|error)\n/.test(frame));
+  assert.ok(terminal, 'SSE must contain an authoritative terminal result/error');
+  return JSON.parse(terminal.slice(terminal.indexOf('data: ') + 6));
+}
+
+test('framework-proxied POST bodies reach direct routing over JSON and SSE', async () => {
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async () => { throw new Error('Direct proxy request must not call a provider'); };
+  try {
+    for (const streaming of [false, true]) {
+      const incoming = request('现在几点');
+      if (streaming) incoming.headers.set('accept', 'text/event-stream');
+      const result = await terminalResponse(await POST(frameworkRequest(incoming)), streaming);
+      assert.equal(result.status, 200);
+      assert.equal(result.body.success, true);
+      assert.equal(result.body.question, '现在几点');
+      assert.equal(result.body.requestId, 'lightweight-entry');
+      assert.equal(result.body.conversationMode, 'direct');
+      assert.deepEqual(result.body.modelUsage, { llm: false, embedding: false });
+    }
+  } finally { globalThis.fetch = originalFetch; }
+});
+
+test('framework-proxied requests preserve authorization, history partition and cancellation over JSON and SSE', async () => {
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async () => { throw new Error('Rejected requests must not call a provider'); };
+  try {
+    for (const streaming of [false, true]) {
+      for (const scenario of [
+        { authorized: false, status: 401 },
+        { authorized: true, options: { partition: 'a'.repeat(64) }, status: 409, code: 'CONVERSATION_PARTITION_MISMATCH' },
+        { authorized: true, malformed: true, status: 400, code: 'INVALID_JSON' },
+      ]) {
+        const incoming = request('现在几点', scenario.authorized, scenario.options);
+        if (streaming) incoming.headers.set('accept', 'text/event-stream');
+        if (scenario.malformed) {
+          // Use a stream as a real HTTP request does, rather than only string bodies.
+          const broken = new NextRequest(incoming.url, { method: 'POST', headers: incoming.headers,
+            body: new ReadableStream({ start(controller) { controller.enqueue(new TextEncoder().encode('{')); controller.close(); } }) });
+          const result = await terminalResponse(await POST(frameworkRequest(broken)), streaming);
+          assert.equal(result.status, scenario.status);assert.equal(result.body.code, scenario.code);
+        } else {
+          const result = await terminalResponse(await POST(frameworkRequest(incoming)), streaming);
+          assert.equal(result.status, scenario.status);
+          if (scenario.code) assert.equal(result.body.code, scenario.code);
+        }
+      }
+      const controller = new AbortController();controller.abort();
+      const cancelled = request('现在几点', true, { signal: controller.signal });
+      if (streaming) cancelled.headers.set('accept', 'text/event-stream');
+      const result = await terminalResponse(await POST(frameworkRequest(cancelled)), streaming);
+      assert.equal(result.status, 499);assert.equal(result.body.code, 'RAG_REQUEST_ABORTED');
+    }
+  } finally { globalThis.fetch = originalFetch; }
+});
+
 test('cold direct requests do not import any provider or RAG runtime', async () => {
   for (const question of ['现在几点', '3+2是多少', '你用的是什么模型', '今天上海天气怎么样']) {
     const response = await POST(request(question));
@@ -207,6 +276,24 @@ test('knowledge requests wait for embedding before retrieval while clock questio
     finish();
     assert.equal((await knowledge).status, 200);
   } finally { finish?.(); globalThis.fetch = originalFetch; await knowledge; }
+});
+
+test('knowledge requests keep the matching UI preload outside the retrieval executor and preserve direct replies', async () => {
+  const {beginOllamaModelWarmup}=await import('../../../lib/ollama-readiness.ts');
+  const {validateLlmModelSelection,validateEmbeddingModelSelection}=await import('../../../lib/security/request-validation.ts');
+  const llm=validateLlmModelSelection(),embedding=validateEmbeddingModelSelection(),preparation=Promise.withResolvers(),generation=Promise.withResolvers();
+  const originalFetch=globalThis.fetch,calls=[];
+  globalThis.fetch=async url=>{calls.push(new URL(url).pathname);if(String(url).endsWith('/api/generate')){await generation.promise;return Response.json({done:true});}return Response.json({embeddings:[]});};
+  beginOllamaModelWarmup(llm,{preparationKey:`embedding:ollama:${embedding}`,prepare:()=>preparation.promise});
+  let completed=false;
+  const pending=POST(frameworkRequest(request('请总结文档中的主要结论'))).then(response=>{completed=true;return response;});
+  try {
+    await new Promise(resolve=>setImmediate(resolve));assert.equal(completed,false);assert.deepEqual(calls,[]);
+    assert.equal((await POST(frameworkRequest(request('现在几点')))).status,200);
+    preparation.resolve();await new Promise(resolve=>setImmediate(resolve));assert.equal(completed,false);assert.deepEqual(calls,['/api/generate']);
+    generation.resolve();const response=await pending;assert.equal(response.status,200);assert.equal((await response.json()).delegated,true);
+    assert.deepEqual(calls,['/api/generate','/api/embed']);
+  } finally {preparation.resolve();generation.resolve();await pending;await new Promise(resolve=>setImmediate(resolve));globalThis.fetch=originalFetch;}
 });
 
 test('failed embedding warmup reports a bounded preparation error without entering retrieval', async () => {

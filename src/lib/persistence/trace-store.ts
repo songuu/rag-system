@@ -1,4 +1,4 @@
-import { getCurrentRagSystem, getRagSystem } from '../rag-instance';
+import { getCurrentRagSystem } from '../rag-instance';
 import { recordLangSmithFeedback } from '../langsmith/tracing';
 import { getPostgresRuntimeConfig, shouldUsePostgresPersistence } from '../postgres/env';
 import { PostgresTraceStore } from './postgres-trace-store';
@@ -49,8 +49,8 @@ export async function listTracesFromPersistence(): Promise<TraceListPayload> {
 }
 
 export async function getTraceFromPersistence(traceId: string): Promise<JsonValue | null> {
-  const local = getCurrentRagSystem() ?? await getRagSystem();
-  const localTrace = local.getTrace(traceId);
+  const local = getCurrentRagSystem();
+  const localTrace = local?.getTrace(traceId);
   if (localTrace) return localTrace as unknown as JsonValue;
 
   const config = getPostgresRuntimeConfig();
@@ -67,9 +67,9 @@ export async function addTraceFeedbackToPersistence(
   let scoreId = '';
 
   try {
-    const local = getCurrentRagSystem() ?? await getRagSystem();
+    const local = getCurrentRagSystem();
     if (
-      local.getTrace(traceId) &&
+      local?.getTrace(traceId) &&
       (typeof score === 'number' || typeof score === 'boolean' || typeof score === 'string')
     ) {
       scoreId = local.addUserFeedback(traceId, score, comment);
@@ -108,8 +108,8 @@ export async function addTraceFeedbackToPersistence(
 }
 
 export async function clearTracePersistence(): Promise<void> {
-  const local = getCurrentRagSystem() ?? await getRagSystem();
-  local.clearObservabilityData();
+  const local = getCurrentRagSystem();
+  local?.clearObservabilityData();
 
   const config = getPostgresRuntimeConfig();
   if (!shouldUsePostgresPersistence(config)) return;

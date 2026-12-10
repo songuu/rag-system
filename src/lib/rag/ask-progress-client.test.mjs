@@ -78,6 +78,69 @@ test('missing terminal events and malformed terminal payloads fail explicitly', 
   await assert.rejects(readAskProgressResponse(stream(['event: status\ndata: {"stage":"generation","state":"started"}\n\n'])), /中断/);
   await assert.rejects(readAskProgressResponse(stream(['event: result\ndata: {"status":200}\n\n'])), /无效/);
 });
+test('terminal responses cannot switch the accepted or header request identity', async () => {
+  for (const accepted of [true, false]) {
+    for (const status of [200, 503]) {
+      const response = stream([
+        ...(accepted ? ['event: status\ndata: {"stage":"accepted","state":"started","requestId":"current"}\n\n'] : []),
+        `event: ${status === 200 ? 'result' : 'error'}\ndata: ${JSON.stringify({
+          status, body: { success: status === 200, requestId: 'another-request', answer: 'foreign answer' },
+        })}\n\n`,
+      ]);
+      response.headers.set('x-request-id', 'current');
+      await assert.rejects(readAskProgressResponse(response), /请求身份/);
+    }
+  }
+});
+test('matching terminal identities preserve success and error envelopes', async () => {
+  for (const status of [200, 499]) {
+    const response = await readAskProgressResponse(stream([
+      'event: status\ndata: {"stage":"accepted","state":"started","requestId":"current"}\n\n',
+      `event: ${status === 200 ? 'result' : 'error'}\ndata: ${JSON.stringify({
+        status, body: { success: status === 200, requestId: 'current' },
+      })}\n\n`,
+    ]));
+    assert.equal(response.status, status);
+    assert.deepEqual(await response.json(), { success: status === 200, requestId: 'current' });
+  }
+});
+test('callback cancellation rejects terminal events buffered in the same network chunk', async () => {
+  for (const callback of ['progress', 'answer']) {
+    const controller = new AbortController();
+    const response = new Response(new ReadableStream({ start(stream) {
+      stream.enqueue(new TextEncoder().encode([
+        'event: status\ndata: {"stage":"accepted","state":"started","requestId":"current"}\n\n',
+        'event: answer_delta\ndata: {"requestId":"current","sequence":1,"text":"draft"}\n\n',
+        'event: result\ndata: {"status":200,"body":{"success":true,"requestId":"current","answer":"late"}}\n\n',
+      ].join('')));
+      stream.close();
+    } }), { headers: { 'content-type': 'text/event-stream' } });
+    let progressCalls = 0, answerCalls = 0;
+    await assert.rejects(readAskProgressResponse(response, {
+      signal: controller.signal,
+      onProgress() { progressCalls++; if (callback === 'progress') controller.abort(); },
+      onAnswerDelta() { answerCalls++; if (callback === 'answer') controller.abort(); },
+    }), { name: 'AbortError' });
+    assert.equal(progressCalls, 1);
+    assert.equal(answerCalls, callback === 'progress' ? 0 : 1);
+  }
+});
+test('cancellation while terminal reader cleanup is pending rejects the computed result', { timeout: 2000 }, async () => {
+  const controller = new AbortController();
+  let entered, finish;
+  const cleaning = new Promise(resolve => { entered = resolve; });
+  const released = new Promise(resolve => { finish = resolve; });
+  const response = new Response(new ReadableStream({
+    start(stream) {
+      stream.enqueue(new TextEncoder().encode('event: result\ndata: {"status":200,"body":{"success":true,"answer":"late"}}\n\n'));
+    },
+    cancel() { entered(); return released; },
+  }), { headers: { 'content-type': 'text/event-stream' } });
+  const pending = readAskProgressResponse(response, { signal: controller.signal });
+  await cleaning;
+  controller.abort(); finish();
+  await assert.rejects(pending, { name: 'AbortError' });
+});
 test('cancellation rejects without publishing a late result', async () => {
   const controller = new AbortController(); controller.abort();
   await assert.rejects(readAskProgressResponse(stream(['event: result\ndata: {"status":200,"body":{"success":true}}\n\n']), { signal: controller.signal }), { name: 'AbortError' });

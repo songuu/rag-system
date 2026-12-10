@@ -40,7 +40,7 @@ const scope = {
 function contextPack(includedEvidence, excludedEvidenceIds = []) {
   const pack = composeEvidenceContextV2(includedEvidence, {
     maxTokens: 4_000,
-    includeScores: true,
+    includeScores: false,
     includeStructure: true,
     order: 'retrieval',
     scope,

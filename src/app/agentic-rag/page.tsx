@@ -1,5 +1,7 @@
 'use client';
 
+import { ragAuthFetch as fetch } from '@/lib/security/auth-client';
+
 import React, { useState, useCallback, useEffect, useRef } from 'react';
 import Link from 'next/link';
 import AgenticWorkflowPanel from '@/components/AgenticWorkflowPanel';
@@ -149,7 +151,10 @@ const EMBEDDING_MODEL_DIMENSIONS: Record<string, number> = {
   'mxbai-embed-large': 1024,
   'snowflake-arctic-embed': 1024,
   'all-minilm': 384,
-  'qwen3-embedding': 1024,
+  'qwen3-embedding': 4096,
+  'qwen3-embedding:8b': 4096,
+  'qwen3-embedding:4b': 2560,
+  'qwen3-embedding:0.6b': 1024,
   // SiliconFlow 云端模型
   'BAAI/bge-m3': 1024,
   'BAAI/bge-large-zh-v1.5': 1024,

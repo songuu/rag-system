@@ -1,5 +1,5 @@
 import { getElasticsearchRuntimeConfig, type ElasticsearchRolloutMode } from '../elasticsearch/config';
-import { getPostgresClient, queryPostgres } from '../postgres/client';
+import { getPostgresClient, queryPostgres, type PostgresQueryClient } from '../postgres/client';
 import {
   assertPostgresPersistenceConfigured,
   getPostgresRuntimeConfig,
@@ -8,6 +8,7 @@ import {
 import type { RagRetrievalScope, RagTrustLevel } from '../security/retrieval-scope';
 import type { PublishedDocumentView } from './publication-view';
 import { publicationReadWithin } from './publication-read-deadline';
+import type { PublicationCatalogPage } from './publication-catalog-contract';
 
 export type DocumentIndexStatus = 'ready' | 'pending' | 'failed' | 'disabled' | 'unknown' | 'stale';
 
@@ -95,6 +96,37 @@ export class DocumentCatalogUnavailableError extends Error {
   }
 }
 
+export interface DocumentCatalogPageInput {
+  scope:RagRetrievalScope;
+  pageSize?:number;
+  cursor?:string;
+  includeInactive?:boolean;
+  signal?:AbortSignal;
+}
+
+/** Management pages use canonical summaries, never the retrieval view/chunk whitelist. */
+export async function listDocumentCatalogPage(input:DocumentCatalogPageInput):Promise<PublicationCatalogPage> {
+  if(process.env.RAG_UNIFIED_PUBLICATION_MODE?.trim().toLowerCase()!=='active')
+    throw new DocumentCatalogUnavailableError('Paged publication catalog requires active unified publication.');
+  const config=getPostgresRuntimeConfig();
+  if(!shouldUsePostgresPersistence(config))throw new DocumentCatalogUnavailableError();
+  assertPostgresPersistenceConfigured(config);
+  const client=getPostgresClient(config);
+  if(!client)throw new DocumentCatalogUnavailableError('PostgreSQL document catalog is not configured.');
+  const signal=AbortSignal.any([AbortSignal.timeout(30_000),...(input.signal?[input.signal]:[])]);
+  const read=await publicationCatalogReader(client,signal);
+  return read({...input,pageSize:input.pageSize??50,includeInactive:input.includeInactive??false,signal});
+}
+
+async function publicationCatalogReader(client:PostgresQueryClient,signal:AbortSignal) {
+  const [{readPublicationCatalogPage},{assertPublicationCatalogPostgresCapability}]=await Promise.all([
+    import('./publication-catalog'),import('./publication-reader-capability')]);
+  await publicationReadWithin(()=>assertPublicationCatalogPostgresCapability(client),signal);
+  return (input:DocumentCatalogPageInput)=>publicationReadWithin(()=>readPublicationCatalogPage(client,{
+    ...input,scope:{...input.scope,enforceIsolation:true},pageSize:input.pageSize??50,includeInactive:input.includeInactive??false,
+  }),signal);
+}
+
 export async function listDocumentCatalog(input: {
   scope: RagRetrievalScope;
   limit?: number;
@@ -113,12 +145,23 @@ export async function listDocumentCatalog(input: {
   const publicationMode=process.env.RAG_UNIFIED_PUBLICATION_MODE;
   if(publicationMode!==undefined&&publicationMode.trim().toLowerCase()!=='off') {
     if(publicationMode.trim().toLowerCase()!=='active')throw new DocumentCatalogUnavailableError('Publication configuration is invalid.');
-    const [{readPublicationView},{assertPublicationReaderPostgresCapability}]=await Promise.all([
-      import('./publication-view'),import('./publication-reader-capability')]);
     const signal=AbortSignal.any([AbortSignal.timeout(30_000),...(input.signal?[input.signal]:[])]);
-    await publicationReadWithin(()=>assertPublicationReaderPostgresCapability(client),signal);
-    const view=await publicationReadWithin(()=>readPublicationView({...input.scope,enforceIsolation:true},client),signal);
-    return view.documents.slice(0,limit).map(toPublishedDocumentCatalogItem);
+    const read=await publicationCatalogReader(client,signal);
+    const pageSize=Math.min(limit,200), documents:DocumentCatalogItem[]=[], seen=new Set<string>();
+    let cursor:string|undefined;
+    do {
+      const page=await read({scope:input.scope,pageSize,cursor,includeInactive:false,signal});
+      for(const document of page.documents){
+        if(document.chunkCount===null)throw new DocumentCatalogUnavailableError('Published catalog chunk summaries are unavailable.');
+        documents.push({...document,chunkCount:document.chunkCount});
+        if(documents.length===limit)break;
+      }
+      if(documents.length===limit||!page.page.hasMore)break;
+      if(!page.documents.length||!page.page.nextCursor||seen.has(page.page.nextCursor))
+        throw new DocumentCatalogUnavailableError('Publication catalog pagination did not advance.');
+      cursor=page.page.nextCursor;seen.add(cursor);
+    }while(documents.length<limit);
+    return documents;
   }
 
   const result = await queryPostgres<DocumentCatalogRow>(

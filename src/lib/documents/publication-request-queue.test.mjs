@@ -11,6 +11,9 @@ registerHooks({ resolve(specifier, context, next) {
 } });
 const { preparePublicationAsset } = await import('./publication-asset-store.ts');
 const { PublicationRequestQueue } = await import('./publication-request-queue.ts');
+const {createDefaultKnowledgeBaseConfig,knowledgeConfigDigest,knowledgeIndexFingerprint}=await import('../knowledge/config-schema.ts');
+const config=createDefaultKnowledgeBaseConfig();
+const admission={kind:'normal',lifecycleRevision:'0',sourceGeneration:null,knowledge:{scope:{tenantId:'tenant',corpusId:'corpus'},headVersion:'0',source:'legacy',revision:null,config,configDigest:knowledgeConfigDigest(config),indexFingerprint:knowledgeIndexFingerprint(config)},submitter:{actorId:'actor',accessMode:'local-dev',role:'owner'}};
 
 function asset() { return preparePublicationAsset({ tenantId:'tenant',corpusId:'corpus',documentId:'doc',
   sourceBytes:Buffer.from('raw'),sourceIdentityBytes:Buffer.from('parsed'),originalName:'x.txt',contentType:'text/plain',sourceKind:'text',
@@ -31,7 +34,7 @@ test('enqueue validates and sends a complete independent snapshot', async () => 
 test('claim independently validates returned source, manifest, and chunks', async () => {
   const a=asset(); const id=randomUUID();
   const row={request_id:id,tenant_id:a.tenantId,corpus_id:a.corpusId,document_id:a.documentId,
-    manifest_json:a.manifestJson,source_bytes:a.sourceBytes,source_identity_bytes:a.sourceIdentityBytes,chunks_json:JSON.parse(a.chunksJson)};
+    manifest_json:a.manifestJson,source_bytes:a.sourceBytes,source_identity_bytes:a.sourceIdentityBytes,chunks_json:JSON.parse(a.chunksJson),admission_json:admission};
   const queue=new PublicationRequestQueue({query:async()=>({rows:[row]})});
   assert.equal((await queue.claim(randomUUID())).asset.manifestDigest,a.manifestDigest);
   row.source_bytes=Buffer.from('tampered');
@@ -53,3 +56,6 @@ test('scope-filtered absence remains unknown and never means publication failed'
   const queue=new PublicationRequestQueue({query:async()=>({rows:[{state:null}]})});
   assert.equal(await queue.state(randomUUID(),{tenantId:'t',corpusId:'c',documentId:'d'}),'not_observed');
 });
+
+test('a claimed legacy snapshot without admission cannot enter the publisher',async()=>{const a=asset();const row={request_id:randomUUID(),tenant_id:a.tenantId,corpus_id:a.corpusId,document_id:a.documentId,manifest_json:a.manifestJson,source_bytes:a.sourceBytes,source_identity_bytes:a.sourceIdentityBytes,chunks_json:JSON.parse(a.chunksJson)};await assert.rejects(new PublicationRequestQueue({query:async()=>({rows:[row]})}).claim(randomUUID()),/admission/);});
+test('queue cancellation is observable and does not become a fresh claim',async()=>{const queue=new PublicationRequestQueue({query:async()=>({rows:[{state:'cancelled'}]})});assert.equal(await queue.state(randomUUID(),{tenantId:'t',corpusId:'c',documentId:'d'}),'cancelled');});

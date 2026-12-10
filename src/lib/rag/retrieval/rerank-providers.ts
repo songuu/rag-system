@@ -198,12 +198,12 @@ export class VoyageReranker implements RerankerProvider {
  * @param providerId 显式指定；不传时按 RERANK_PROVIDER env；env 未设时默认 'siliconflow'
  * @throws Error 当所选 provider 的 API key 未配置时
  */
-export function buildReranker(providerId?: RerankerProviderId): RerankerProvider {
-  const resolved = providerId ?? (process.env.RERANK_PROVIDER as RerankerProviderId | undefined) ?? 'siliconflow';
+export function buildReranker(providerId?: RerankerProviderId, env: Record<string, string | undefined> = process.env): RerankerProvider {
+  const resolved = providerId ?? (env.RERANK_PROVIDER as RerankerProviderId | undefined) ?? 'siliconflow';
 
   switch (resolved) {
     case 'siliconflow': {
-      const apiKey = process.env.SILICONFLOW_API_KEY ?? '';
+      const apiKey = env.SILICONFLOW_API_KEY ?? '';
       if (!apiKey) {
         throw new Error(
           'Reranker provider=siliconflow requires SILICONFLOW_API_KEY env (与现有 embedding provider 共用)'
@@ -211,26 +211,26 @@ export function buildReranker(providerId?: RerankerProviderId): RerankerProvider
       }
       return new SiliconFlowReranker({
         apiKey,
-        model: process.env.RERANK_MODEL,
-        baseUrl: process.env.SILICONFLOW_BASE_URL,
+        model: env.RERANK_MODEL,
+        baseUrl: env.SILICONFLOW_BASE_URL,
       });
     }
     case 'cohere': {
-      const apiKey = process.env.COHERE_API_KEY ?? '';
+      const apiKey = env.COHERE_API_KEY ?? '';
       if (!apiKey) throw new Error('Reranker provider=cohere requires COHERE_API_KEY env');
       return new CohereReranker({
         apiKey,
-        model: process.env.RERANK_MODEL,
-        baseUrl: process.env.COHERE_BASE_URL,
+        model: env.RERANK_MODEL,
+        baseUrl: env.COHERE_BASE_URL,
       });
     }
     case 'voyage': {
-      const apiKey = process.env.VOYAGE_API_KEY ?? '';
+      const apiKey = env.VOYAGE_API_KEY ?? '';
       if (!apiKey) throw new Error('Reranker provider=voyage requires VOYAGE_API_KEY env');
       return new VoyageReranker({
         apiKey,
-        model: process.env.RERANK_MODEL,
-        baseUrl: process.env.VOYAGE_BASE_URL,
+        model: env.RERANK_MODEL,
+        baseUrl: env.VOYAGE_BASE_URL,
       });
     }
     default:

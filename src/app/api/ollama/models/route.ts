@@ -1,4 +1,4 @@
-import { canRagRole, resolveRagSecurityContext } from '@/lib/security/request-context';
+import { canRagCapability, resolveRagSecurityContext } from '@/lib/security/request-context';
 import { runtimeJson, runtimeSecurityResponse } from '@/lib/security/runtime-response';
 import type { NextRequest } from 'next/server';
 import { normalizeInstalledOllamaModels } from '@/lib/ollama-model-list';
@@ -266,7 +266,7 @@ export async function GET(request: NextRequest) {
     // 获取当前提供商配置
     const providerConfig = getProviderConfig();
     const reasoningInfo = { provider: providerConfig.reasoning.provider, model: providerConfig.reasoning.model,
-      ...(canRagRole(context.role, 'manage-runtime') ? { baseUrl: providerConfig.reasoning.baseUrl } : {}) };
+      ...(canRagCapability(context, 'manage-runtime') ? { baseUrl: providerConfig.reasoning.baseUrl } : {}) };
 
     // 生成远程模型信息
     const remoteModels = generateRemoteModelInfo(providerConfig);

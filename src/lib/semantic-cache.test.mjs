@@ -153,6 +153,41 @@ test('SemanticCache rejects a forged key paired with different identity componen
   );
 });
 
+test('SemanticCache never reuses identical vectors, query and evidence across actors', async () => {
+  const cache = new SemanticCache(new StubEmbeddings());
+  const actorA = createIdentity({ actorId: 'principal-a' });
+  const actorB = createIdentity({ actorId: 'principal-b' });
+  const vector = [1, 2, 3];
+  await cache.set('same private question', 'principal A answer', 'same evidence', vector, actorA);
+  assert.equal((await cache.get('same private question', vector, actorB)).hit, false);
+  const own = await cache.get('same private question', vector, actorA);
+  assert.equal(own.hit, true);
+  assert.equal(own.entry.answer, 'principal A answer');
+  await assert.rejects(cache.get('same private question', vector, { ...actorB, key: actorA.key }), /key does not match its components/);
+});
+
+test('OIDC rejects legacy actorless identities before any embedding or cache lookup', async () => {
+  const previousMode = process.env.RAG_ACCESS_MODE;
+  const emb = new StubEmbeddings();
+  const cache = new SemanticCache(emb);
+  const legacy = createIdentity();
+  await cache.set('same query', 'legacy shared answer', '', [1, 2, 3], legacy);
+  process.env.RAG_ACCESS_MODE = 'oidc';
+  try {
+    await assert.rejects(cache.get('same query', undefined, legacy), /actor-bound cache identity/);
+    await assert.rejects(cache.set('same query', 'new answer', '', undefined, legacy), /actor-bound cache identity/);
+    assert.equal(emb.callCount, 0);
+    const own = createIdentity({ actorId: 'principal-a' });
+    const other = createIdentity({ actorId: 'principal-b' });
+    await cache.set('same query', 'principal A answer', '', [1, 2, 3], own);
+    assert.equal((await cache.get('same query', [1, 2, 3], own)).hit, true);
+    assert.equal((await cache.get('same query', [1, 2, 3], other)).hit, false);
+  } finally {
+    if (previousMode === undefined) delete process.env.RAG_ACCESS_MODE;
+    else process.env.RAG_ACCESS_MODE = previousMode;
+  }
+});
+
 function createIdentity(overrides = {}) {
   return createRagCacheIdentity({
     kind: 'answer',

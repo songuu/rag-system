@@ -1,5 +1,7 @@
 'use client';
 
+import { ragAuthFetch as fetch } from '@/lib/security/auth-client';
+
 import { useState, useEffect } from 'react';
 import Link from 'next/link';
 import TraceTrieVisualization from '@/components/TraceTrieVisualization';

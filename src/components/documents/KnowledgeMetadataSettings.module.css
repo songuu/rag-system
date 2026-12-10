@@ -1,0 +1,28 @@
+.panel { border:1px solid var(--line,#d8d6ce); background:var(--surface,#fffefa); margin:24px 0; color:var(--ink,#17231f); }
+.panel summary { padding:20px; cursor:pointer; font-weight:700; font-size:16px; }
+.panel summary span { font-size:12px; font-weight:400; color:var(--muted,#64706b); margin-left:12px; }
+.body { padding:0 20px 20px; }
+.status { display:flex; align-items:center; justify-content:space-between; gap:12px; font-size:12px; border-top:1px solid var(--line,#d8d6ce); padding-top:16px; }
+.hint,.error,.notice { font-size:12px; line-height:1.7; padding:10px 12px; margin:12px 0; overflow-wrap:anywhere; }
+.hint { color:var(--muted,#64706b); }
+.error { background:#fff1ed; border-left:3px solid #ad4127; color:#843722; }
+.notice { background:#edf8f0; border-left:3px solid #338c5c; }
+.fields { margin:20px 0; border:1px solid var(--line,#d8d6ce); padding:16px; min-width:0; }
+.fields legend { padding:0 6px; font-size:13px; font-weight:650; }
+.fieldRow { display:grid; grid-template-columns:minmax(120px,2fr) minmax(120px,1fr) auto auto; gap:12px; align-items:end; margin-bottom:12px; }
+.panel label { display:flex; flex-direction:column; gap:6px; font-size:12px; min-width:0; }
+.panel label.check { display:flex; flex-direction:row; align-items:center; padding-bottom:10px; }
+.panel input,.panel select { width:100%; min-width:0; padding:9px; border:1px solid var(--line,#d8d6ce); background:var(--surface,#fffefa); color:inherit; font:inherit; box-sizing:border-box; border-radius:0; }
+.panel input[type=checkbox] { width:auto; }
+.panel button { padding:9px 12px; border:1px solid var(--line,#d8d6ce); background:var(--surface,#fffefa); color:inherit; cursor:pointer; font:inherit; font-size:12px; white-space:normal; }
+.panel :disabled { opacity:.5; cursor:default; }
+.panel :focus-visible { outline:2px solid var(--blue,#1f5fd1); outline-offset:2px; }
+.filter { padding:14px; background:var(--paper,#f3f1eb); margin-bottom:14px; }
+.filterHead,.valueRow { display:grid; grid-template-columns:minmax(100px,1fr) minmax(120px,1fr) auto; gap:12px; align-items:end; margin-bottom:12px; }
+.actions { display:flex; flex-wrap:wrap; gap:12px; }
+.actions button:first-child { background:var(--blue,#1f5fd1); color:#fff; border-color:var(--blue,#1f5fd1); }
+@media(max-width:640px){
+  .body { padding:0 12px 12px; }.panel summary { padding:16px 12px; }.panel summary span { display:block; margin:6px 0 0; }
+  .fieldRow,.filterHead,.valueRow { grid-template-columns:minmax(0,1fr) minmax(0,1fr); }.filter { padding:10px; }
+  .fieldRow>button,.filterHead>button,.valueRow>button { justify-self:end; grid-column:2; }.fields { padding:10px; }
+}

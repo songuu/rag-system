@@ -8,6 +8,16 @@ if (process.env.STATIC_EXPORT === 'true') {
 
 const tracePolicies = [
   {
+    name: 'knowledge-preview',
+    file: '.next/server/app/api/knowledge-bases/[corpusId]/preview/route.js.nft.json',
+    forbiddenSourcePrefixes: ['/src/lib/rag/multimodal/'],
+  },
+  {
+    name: 'mcp',
+    file: '.next/server/app/api/mcp/route.js.nft.json',
+    forbiddenSourcePrefixes: ['/src/lib/rag/core/', '/src/lib/rag/multimodal/'],
+  },
+  {
     name: 'document-search',
     file: '.next/server/app/api/document-search/route.js.nft.json',
     forbiddenSourcePrefixes: ['/src/lib/rag/core/', '/src/lib/rag/multimodal/'],

@@ -2,6 +2,7 @@
 
 import { useEffect, useId, useRef, useState, type FocusEvent } from 'react';
 import Link from 'next/link';
+import AuthStatusLink from '@/components/auth/AuthStatusLink';
 
 interface HomeHeaderProps {
   vectorBackendDisabled: boolean;
@@ -220,6 +221,7 @@ export default function HomeHeader(settings: HomeHeaderProps) {
         </div>
 
         <div className="flex shrink-0 items-center gap-1 sm:gap-2">
+          <AuthStatusLink />
           <div role="status" aria-label={'系统状态：' + settings.systemStatus}
             className="flex h-8 items-center gap-2 rounded-lg bg-slate-50 px-2">
             <span aria-hidden="true" className={'h-2 w-2 shrink-0 rounded-full ' + (settings.systemStatus === '运行中' ? 'bg-green-400' : 'bg-slate-400')} />

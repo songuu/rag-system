@@ -1,8 +1,10 @@
 'use client';
 
+import { ragAuthFetch as fetch } from '@/lib/security/auth-client';
+
 import { useState, useEffect, useRef, useCallback, useMemo, type ComponentProps } from 'react';
 import Link from 'next/link';
-import { dbManager, projectMessageCitations, type ConversationMessage } from '@/lib/indexeddb';
+import { dbManager, projectMessageCitations, projectMessageValidation, type ConversationMessage } from '@/lib/indexeddb';
 import type { ChatQueryAnalysis, ChatRetrievalDetails, ChatSearchResult, QueryToken } from '@/lib/rag/chat-types';
 import HomeHeader from '@/components/HomeHeader';
 import { formatDocumentChunkCounts, parseDocumentChunkCounts, type DocumentChunkCounts } from '@/lib/documents/document-counts';
@@ -153,7 +155,13 @@ export default function HomePage() {
   const [toasts, setToasts] = useState<Toast[]>([]);
   const [radarChartData, setRadarChartData] = useState<ComponentProps<typeof QueryAnalysis>['radarChartData']>(null);
   const [currentQuery, setCurrentQuery] = useState('');
-  const [currentConversationId, setCurrentConversationId] = useState<string | null>(null);
+  const [, setCurrentConversationId] = useState<string | null>(null);
+  const currentConversationIdRef = useRef<string | null>(null);
+  const pendingConversationCreationRef = useRef<Promise<string> | null>(null);
+  const setActiveConversationId = useCallback((id: string | null) => {
+    currentConversationIdRef.current = id;
+    setCurrentConversationId(id);
+  }, []);
   const [viewingAnalysisFor, setViewingAnalysisFor] = useState<string | null>(null);
   const [retrievalDetails, setRetrievalDetails] = useState<ChatRetrievalDetails | null>(null);
   const [vectorizationDetails, setVectorizationDetails] = useState<ComponentProps<typeof RealtimeMonitoring>['vectorizationDetails']>(null);
@@ -738,16 +746,24 @@ export default function HomePage() {
       console.log('[IndexedDB] 保存消息:', message.id, message.type);
       await dbManager.init();
 
-      if (!currentConversationId) {
-        console.log('[IndexedDB] 创建新对话');
-        const conversation = await dbManager.createNewConversation(
-          message.content.substring(0, 50) + (message.content.length > 50 ? '...' : '')
-        );
-        setCurrentConversationId(conversation.id);
-        console.log('[IndexedDB] 新对话 ID:', conversation.id);
+      let targetConversationId = currentConversationIdRef.current;
+      if (!targetConversationId) {
+        if (!pendingConversationCreationRef.current) {
+          console.log('[IndexedDB] 创建新对话');
+          pendingConversationCreationRef.current = dbManager.createNewConversation(
+            message.content.substring(0, 50) + (message.content.length > 50 ? '...' : '')
+          ).then(conversation => {
+            setActiveConversationId(conversation.id);
+            console.log('[IndexedDB] 新对话 ID:', conversation.id);
+            return conversation.id;
+          }).finally(() => {
+            pendingConversationCreationRef.current = null;
+          });
+        }
+        targetConversationId = await pendingConversationCreationRef.current;
       }
 
-      if (currentConversationId) {
+      if (targetConversationId) {
         // 确保时间戳是 Date 对象
         const messageToSave: ConversationMessage = {
           ...message,
@@ -755,8 +771,8 @@ export default function HomePage() {
           timestamp: message.timestamp instanceof Date ? message.timestamp : new Date(message.timestamp)
         };
 
-        await dbManager.addMessageToConversation(currentConversationId, messageToSave, generation);
-        console.log('[IndexedDB] 消息已保存到对话:', currentConversationId);
+        await dbManager.addMessageToConversation(targetConversationId, messageToSave, generation);
+        console.log('[IndexedDB] 消息已保存到对话:', targetConversationId);
       }
     } catch (error) {
       console.error('[IndexedDB] 保存消息到数据库失败:', error);
@@ -782,7 +798,7 @@ export default function HomePage() {
         console.log(`[IndexedDB] 对话消息数: ${latestConv.messages?.length || 0}`);
 
         if (latestConv.messages && latestConv.messages.length > 0) {
-          setCurrentConversationId(latestConv.id);
+          setActiveConversationId(latestConv.id);
 
           // 确保时间戳正确转换
           const restoredMessages: Message[] = latestConv.messages.map((msg, index) => {
@@ -837,13 +853,14 @@ export default function HomePage() {
           showToast(`已恢复 ${restoredMessages.length} 条历史消息`, 'success');
         } else {
           console.warn('[IndexedDB] 对话存在但没有消息');
-          setCurrentConversationId(latestConv.id);
+          setActiveConversationId(latestConv.id);
           setMessages([]);
         }
       } else {
         console.log('[IndexedDB] 没有找到历史对话');
         setMessages([]);
-        setCurrentConversationId(null);
+        setActiveConversationId(null);
+      pendingConversationCreationRef.current = null;
         setQueryAnalysis(null);
         setRadarChartData(null);
         setRetrievalDetails(null);
@@ -864,7 +881,8 @@ export default function HomePage() {
       conversationHistoryRef.current = [];
       askAbortControllerRef.current?.abort(new DOMException('会话加载失败', 'AbortError'));
       setMessages([]);
-      setCurrentConversationId(null);
+      setActiveConversationId(null);
+      pendingConversationCreationRef.current = null;
       // 清空对话延伸引擎相关状态
       setSuggestedQuestions([]);
       setSuggestionAnchor(null);
@@ -872,7 +890,7 @@ export default function HomePage() {
       setLastUserQuery('');
       setLastAiResponse('');
     });
-  }, [refreshRuntimeStatus, showToast]);
+  }, [refreshRuntimeStatus, showToast, setActiveConversationId]);
 
   // 一键删除所有对话
   const handleDeleteAllConversations = async () => {
@@ -885,12 +903,16 @@ export default function HomePage() {
       conversationHistoryRef.current = [];
       askAbortControllerRef.current?.abort(new DOMException('会话已删除', 'AbortError'));
       setMessages([]);
-      setCurrentConversationId(null);
+      setActiveConversationId(null);
+      pendingConversationCreationRef.current = null;
       setViewingAnalysisFor(null);
       setQueryAnalysis(null);
       setRadarChartData(null);
       setRetrievalDetails(null);
       setActiveProcessing(null);
+      setShowQueryAnalysis(false);
+      setCurrentQuery('');
+      clearAnswerDraft();
       
       // 清空对话延伸引擎相关状态
       setSuggestedQuestions([]);
@@ -1195,6 +1217,8 @@ export default function HomePage() {
           || requestSignal.aborted || historyRevision !== conversationHistoryRevisionRef.current) return;
         draft.text += delta.text;
         if (draft.timer === null) draft.timer = window.setTimeout(flushAnswerDraft, ANSWER_DRAFT_RENDER_MS);
+      }, onDraftRetract: () => {
+        clearAnswerDraft(requestController);
       } });
 
       clearAnswerDraft(requestController);
@@ -1425,11 +1449,11 @@ export default function HomePage() {
             : msg
         ));
 
-        if (currentConversationId) {
+        if (currentConversationIdRef.current) {
           try {
             const generation = dbManager.captureCitationWriteGeneration();
             await dbManager.init();
-            const conversation = await dbManager.getConversation(currentConversationId);
+            const conversation = await dbManager.getConversation(currentConversationIdRef.current);
             if (conversation) {
               const userMsgIndex = conversation.messages.findIndex(m => m.id === userMessageId);
               if (userMsgIndex !== -1) {
@@ -1445,9 +1469,11 @@ export default function HomePage() {
 
         // 安全提取回答内容，防止 LangChain 对象被传递给 React
         const answerContent = safeAnswerString(data.answer);
+        const validation = projectMessageValidation(data.validation);
+        const persistValidatedTurn = validation ? validation.persistToHistory : data.validation?.persistToHistory !== false;
         await waitForCitationIdentity(requestSignal);
         if (requestSignal.aborted || historyRevision !== conversationHistoryRevisionRef.current) return;
-        if (historyPartition && historyPartition === conversationVerifiedPartitionRef.current
+        if (persistValidatedTurn && historyPartition && historyPartition === conversationVerifiedPartitionRef.current
           && historyPartition === conversationHistoryPartitionRef.current) {
           conversationHistoryRef.current = appendCompletedTurn(conversationHistoryRef.current, submittedQuestion, answerContent);
         }
@@ -1469,6 +1495,7 @@ export default function HomePage() {
           retrievalDetails: data.retrievalDetails,
           processingDetails,
           citations,
+          validation,
         };
 
         setMessages(prev => [...prev.map(message => message.id === userMessageId
@@ -1477,17 +1504,20 @@ export default function HomePage() {
         setQueryAnalysis(queryAnalysisData);
         setRetrievalDetails(data.retrievalDetails || null);
 
-        await saveMessageToDB({
-          id: assistantMessage.id,
-          type: 'assistant',
-          content: answerContent,
-          timestamp: new Date(),
-          traceId: data.traceId,
-          storageBackend: data.storageBackend,
-          retrievalDetails: data.retrievalDetails,
-          processingDetails,
-          citations,
-        });
+        if (persistValidatedTurn) {
+          await saveMessageToDB({
+            id: assistantMessage.id,
+            type: 'assistant',
+            content: answerContent,
+            timestamp: new Date(),
+            traceId: data.traceId,
+            storageBackend: data.storageBackend,
+            retrievalDetails: data.retrievalDetails,
+            processingDetails,
+            citations,
+            validation,
+          });
+        }
 
         // 异步生成推荐问题（不阻塞主流程）
         if (enableSuggestions && data.retrievalDetails?.searchResults?.length > 0) {
@@ -1540,6 +1570,9 @@ export default function HomePage() {
       }
       setIsRequestSlow(false);
       setActiveProcessing(null);
+      setShowQueryAnalysis(false);
+      setCurrentQuery('');
+      clearAnswerDraft();
       setIsLoading(false);
       if (!isRetry) setInput('');
       setShowQueryProcessing(false);

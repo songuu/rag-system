@@ -8,9 +8,11 @@ import type { RagCitations, RagCitationPreview } from './types';
 
 export type DocumentCitationIdentity = Pick<DocumentCitationSourceLocator, 'tenantId' | 'corpusId' | 'documentId' | 'documentVersion' | 'trustLevel'>;
 export interface DocumentCitationAuthority { revision: string; chunkCount: number; source: string }
+export interface DocumentCitationChunk {id: string; chunkIndex: number; content: string; page?: number; sourceStartOffset?: number; metadata?: Record<string,unknown>}
 export interface DocumentCitationDependencies {
   readAuthority(source: DocumentCitationIdentity): Promise<DocumentCitationAuthority | null>;
-  readChunk(source: DocumentCitationIdentity & { chunkId: string }, state: DocumentCitationAuthority, scope: RagRetrievalScope, chunkIndex?: number): Promise<{ id: string; chunkIndex: number; content: string; page?: number } | null>;
+  readChunk(source: DocumentCitationIdentity & { chunkId: string }, state: DocumentCitationAuthority, scope: RagRetrievalScope, chunkIndex?: number): Promise<DocumentCitationChunk | null>;
+  readPageImage?(source: DocumentCitationIdentity, chunk: DocumentCitationChunk, selection: {startOffset: number; endOffset: number}): Promise<RagCitationPreview['pageImage']>;
 }
 
 /** Source numbers always refer to the final context pack, including when only some are available. */
@@ -92,6 +94,7 @@ export async function previewDocumentCitation(input: {
   if (!chunk || chunk.id !== source.chunkId || chunk.chunkIndex !== source.chunkIndex || hash(chunk.content) !== source.chunkHash || source.endOffset > chunk.content.length) throw unavailable();
   const content = chunk.content.slice(source.startOffset, source.endOffset);
   if (hash(content) !== source.contentHash) throw unavailable();
+  const pageImage = await input.dependencies.readPageImage?.(source, chunk, {startOffset:source.startOffset,endOffset:source.endOffset});
   const after = await input.dependencies.readAuthority(source);
   if (!sameAuthority(before, after)) throw unavailable();
   codec.decodeDocument(input.locator, clock());
@@ -101,7 +104,8 @@ export async function previewDocumentCitation(input: {
   while (end < bytes.length && (bytes[end] & 0xc0) === 0x80) end--;
   return { success: true, source: before.source.replace(/[\u0000-\u001f\u007f]/g, '').slice(0, 512),
     ...(Number.isSafeInteger(chunk.page) && Number(chunk.page) >= 0 ? { page: chunk.page } : {}),
-    content: bytes.subarray(0, end).toString('utf8'), contentTruncated: end < bytes.length, relations: [] };
+    content: bytes.subarray(0, end).toString('utf8'), contentTruncated: end < bytes.length, relations: [],
+    ...(pageImage ? {pageImage} : {}) };
 }
 
 function documentScope(security: RagSecurityContext): RagRetrievalScope {

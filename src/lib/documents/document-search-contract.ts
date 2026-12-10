@@ -1,4 +1,6 @@
 import type { RagEvidence } from '../rag/core/types';
+import { parsePublicationRetrievalPolicy, type PublicationRetrievalPolicy, type PublicationRank } from './publication-retrieval-policy';
+import {parseRequestedPublicationMetadataFilter, type PublicationMetadataFilter} from './publication-metadata-filter';
 
 export type DocumentSearchStrategy = 'hybrid' | 'semantic' | 'keyword';
 export type DocumentFileType =
@@ -18,6 +20,8 @@ export interface DocumentSearchRequest {
   topK: number;
   documentId?: string;
   fileType?: DocumentFileType;
+  retrievalPolicy?: PublicationRetrievalPolicy;
+  metadataFilter?: PublicationMetadataFilter;
 }
 
 export interface DocumentSearchItem {
@@ -28,10 +32,13 @@ export interface DocumentSearchItem {
   snippet: string;
   page?: number;
   score: number;
+  /** Model-specific relevance, separate from the retrieval/fusion score. */
+  rerankScore?: number;
   trustLevel: RagEvidence['trustLevel'];
   match: 'hybrid' | 'semantic' | 'keyword';
   chunkIndex?: number;
   totalChunks?: number;
+  stages?: PublicationRank['stages'];
   highlights?: { content?: HighlightRange[]; source?: HighlightRange[] };
 }
 
@@ -62,11 +69,13 @@ export function parseDocumentSearchRequest(value: unknown): DocumentSearchReques
     topK,
     ...(documentId ? { documentId } : {}),
     ...(fileType ? { fileType } : {}),
+    ...(value.retrieval === undefined ? {} : { retrievalPolicy: parsePublicationRetrievalPolicy(value.retrieval, topK) }),
+    ...(value.metadataFilter===undefined?{}:{metadataFilter:parseRequestedPublicationMetadataFilter(value.metadataFilter)}),
   };
 }
 
 export function presentDocumentSearchEvidence(
-  evidence: readonly RagEvidence[]
+  evidence: readonly RagEvidence[], includeStages = false
 ): DocumentSearchItem[] {
   return evidence.map((item) => {
     const rawHighlights = isRecord(item.metadata?.lexicalHighlights) ? item.metadata.lexicalHighlights : {};
@@ -85,8 +94,10 @@ export function presentDocumentSearchEvidence(
     } } : {}),
     ...(item.page === undefined ? {} : { page: item.page }),
     score: finiteScore(item.retrievalScore ?? item.score ?? 0),
+    ...(typeof item.rerankScore === 'number' && Number.isFinite(item.rerankScore) ? { rerankScore: item.rerankScore } : {}),
     trustLevel: item.trustLevel,
     match: resolveMatch(item),
+    ...(includeStages && readRetrievalStages(item.metadata?.retrievalStages) ? { stages: readRetrievalStages(item.metadata?.retrievalStages) } : {}),
     ...(readNonNegativeInteger(item.metadata, ['chunkIndex', 'chunk_index']) === undefined
       ? {}
       : { chunkIndex: readNonNegativeInteger(item.metadata, ['chunkIndex', 'chunk_index']) }),
@@ -95,6 +106,15 @@ export function presentDocumentSearchEvidence(
       : { totalChunks: readPositiveInteger(item.metadata, ['totalChunks', 'total_chunks']) }),
   });
   });
+}
+
+function readRetrievalStages(value: unknown): PublicationRank['stages'] | undefined {
+  if (!isRecord(value) || typeof value.scoreKind !== 'string' || !['rrf','weighted','cosine','bm25'].includes(value.scoreKind)
+    || !(value.denseScore === null || typeof value.denseScore === 'number' && Number.isFinite(value.denseScore))
+    || !(value.lexicalScore === null || typeof value.lexicalScore === 'number' && Number.isFinite(value.lexicalScore))
+    || typeof value.fusionScore !== 'number' || !Number.isFinite(value.fusionScore)) return undefined;
+  return { denseScore:value.denseScore as number|null, lexicalScore:value.lexicalScore as number|null,
+    fusionScore:value.fusionScore, scoreKind:value.scoreKind as NonNullable<PublicationRank['stages']>['scoreKind'] };
 }
 
 export function matchesDocumentFileType(

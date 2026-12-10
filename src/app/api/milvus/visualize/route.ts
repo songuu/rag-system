@@ -6,11 +6,13 @@ import {
   type MilvusSearchResult,
 } from '@/lib/milvus-client';
 import { createEmbedding } from '@/lib/model-config';
+import { getEmbeddingConfigSummary } from '@/lib/embedding-config';
+import { selectModelForCollection } from '@/lib/vectorization-utils';
 import { getMilvusConnectionConfig } from '@/lib/milvus-config';
 import { getLegacyRagRouteBlock } from '@/lib/security/legacy-route-policy';
 
 // 环境变量配置
-const EMBEDDING_MODEL = process.env.EMBEDDING_MODEL || 'nomic-embed-text';
+const EMBEDDING_MODEL = getEmbeddingConfigSummary().model;
 
 // 获取默认 Milvus 配置（使用统一配置系统）
 function getDefaultMilvusConfig(): MilvusConfig {
@@ -150,7 +152,7 @@ export async function POST(request: NextRequest) {
         const collectionDimension = stats?.embeddingDimension || 768;
         
         // 根据集合维度选择模型
-        const actualModel = collectionDimension === 768 ? 'nomic-embed-text' : 'mxbai-embed-large';
+        const actualModel = selectModelForCollection(collectionDimension, EMBEDDING_MODEL);
         
         const embeddings = createEmbedding(actualModel);
         
@@ -257,7 +259,7 @@ export async function POST(request: NextRequest) {
         
         const stats = await milvus.getCollectionStats();
         const collectionDimension = stats?.embeddingDimension || 768;
-        const actualModel = collectionDimension === 768 ? 'nomic-embed-text' : 'mxbai-embed-large';
+        const actualModel = selectModelForCollection(collectionDimension, EMBEDDING_MODEL);
         
         const embeddings = createEmbedding(actualModel);
         

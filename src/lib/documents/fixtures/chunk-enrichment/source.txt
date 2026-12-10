@@ -1,0 +1,7 @@
+Source fixture for chunk enrichment. This document is synthetic and carries no human-reviewed relevance labels.
+
+Workspace membership controls access to the knowledge base. A query must use the authenticated workspace and corpus. A document may be visible only while its current publication remains active. The original passage and citation offsets stay immutable; generated keywords and questions are separate retrieval candidates.
+
+Revocation invalidates citations and prevents a retired publication from becoming visible again during a rollback. A cleanup worker must prove that shared resources have no active references before physical deletion. Retaining an original file does not grant permission to query it. These statements are synthetic contract fixtures, not operational instructions.
+
+用量记录区分供应商实测、部分观测和未知。供应商没有返回 token 数时必须保留 null，不以零或字符估算冒充实测。生成关键词或问题的成本属于离线实验记录，尚未接入持久账本，不得将此报告作为上线或语义质量验收。

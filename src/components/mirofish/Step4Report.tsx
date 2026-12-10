@@ -1,4 +1,6 @@
 'use client';
+
+import { ragAuthFetch as fetch } from '@/lib/security/auth-client';
 import React, { useEffect, useRef, useState } from 'react';
 import ReactMarkdown from 'react-markdown';
 import type { ModelOverride } from '@/lib/mirofish/types';

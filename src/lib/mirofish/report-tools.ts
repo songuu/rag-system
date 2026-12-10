@@ -10,6 +10,7 @@ interface ReportToolsOptions {
   interview?: (ids: string[], question: string) => Promise<ReportInterviewAnswer[]>;
 }
 const TOOL_NAMES: readonly ReportToolName[] = ['quick_search', 'panorama_search', 'insight_forge', 'interview_agents'];
+export const REPORT_TOOL_NAMES = TOOL_NAMES;
 export function isReportToolName(value: unknown): value is ReportToolName { return TOOL_NAMES.includes(value as ReportToolName); }
 export function normalizeReportToolParameters(name: ReportToolName, raw: unknown): Record<string, unknown> {
   const input = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw as Record<string, unknown> : {};

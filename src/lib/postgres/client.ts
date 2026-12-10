@@ -2,6 +2,11 @@ import { createHash } from 'node:crypto';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
+import {CORPUS_ROOT_PUBLISHER_FUNCTIONS,CORPUS_SHARED_READER_FUNCTIONS,CORPUS_ROOT_PRIVATE_HELPERS,CORPUS_ROOT_PRIVATE_TABLES} from '../documents/corpus-root-protocol-sql.mjs';
+import {CORPUS_CANDIDATE_READER_FUNCTIONS,CORPUS_CANDIDATE_PRIVATE_HELPERS,CORPUS_CANDIDATE_PRIVATE_TABLES} from '../documents/corpus-candidate-protocol-sql.mjs';
+import {CORPUS_CANDIDATE_FILTER_FUNCTIONS} from '../documents/corpus-prefilter-protocol-sql.mjs';
+import {CORPUS_QUERY_RESOURCE_FUNCTIONS} from '../documents/corpus-query-protocol-sql.mjs';
+import {CORPUS_BACKUP_FUNCTIONS,CORPUS_BACKUP_PRIVATE_HELPERS,CORPUS_BACKUP_PRIVATE_TABLES} from '../documents/corpus-backup-protocol-sql.mjs';
 import {
   Pool,
   type PoolClient,
@@ -74,8 +79,8 @@ export async function withPostgresClientContext<T>(root: PostgresQueryClient,
 
 let cachedPool: CachedPool | null = null;
 let expectedSchemaChecksumPromise: Promise<string> | null = null;
-const EXPECTED_SCHEMA_VERSION = '0026';
-const EXPECTED_SCHEMA_FILENAME = '0026_publication_source_metadata.sql';
+const EXPECTED_SCHEMA_VERSION = '0048';
+const EXPECTED_SCHEMA_FILENAME = '0048_corpus_snapshot_manifest_cache.sql';
 
 export class PostgresQueryError extends Error {
   readonly operation: string;
@@ -205,6 +210,16 @@ export async function checkPostgresReadiness(
        to_regclass('public.rag_schema_migrations') is not null
          and to_regclass('public.tenants') is not null
          and to_regclass('public.corpora') is not null
+         and to_regclass('public.rag_auth_principals') is not null
+         and to_regclass('public.rag_workspace_members') is not null
+         and to_regclass('public.rag_knowledge_members') is not null
+         and to_regclass('public.rag_auth_login_transactions') is not null
+         and to_regclass('public.rag_auth_sessions') is not null
+         and to_regclass('public.rag_auth_api_credentials') is not null
+         and to_regclass('public.rag_auth_audit_events') is not null
+         and to_regclass('public.knowledge_base_config_heads') is not null
+         and to_regclass('public.knowledge_base_config_revisions') is not null
+         and to_regclass('public.knowledge_base_config_audit_events') is not null
          and to_regclass('public.document_assets') is not null
          and to_regclass('public.object_blobs') is not null
          and to_regclass('public.index_jobs') is not null
@@ -234,13 +249,108 @@ export async function checkPostgresReadiness(
          and to_regclass('public.document_publication_prior_assets') is not null
          and to_regclass('public.document_publication_receipts') is not null
          and to_regprocedure('public.rag_publication_control(text,text,text,text,jsonb)') is not null
+         and to_regprocedure('public.rag_knowledge_config_has_publications(text,text)') is not null
+         and to_regprocedure('public.rag_lock_knowledge_config(text,text,boolean)') is not null
+         and to_regclass('public.ingestion_uploads') is not null
+         and to_regclass('public.ingestion_upload_chunks') is not null
+         and to_regclass('public.ingestion_jobs') is not null
+         and to_regprocedure('public.rag_lock_ingestion_authorization(text,text,text,text)') is not null
          and to_regprocedure('public.rag_stage_publication_asset(text,text,text,bigint,bigint,uuid,text,text,text,bytea,bytea,jsonb)') is not null
          and to_regprocedure('public.rag_read_staged_publication_asset(text,text,text,bigint,bigint,uuid,text)') is not null
          and to_regprocedure('public.rag_elasticsearch_publication_operation(text,text,text,text,jsonb)') is not null
+         and to_regclass('public.corpus_build_requests') is not null
+         and to_regclass('public.corpus_build_members') is not null
+         and to_regprocedure('public.rag_corpus_build_frame(text[])') is not null
+         and to_regprocedure('public.rag_corpus_build_hash(text[])') is not null
+         and to_regprocedure('public.rag_corpus_build_shard(text)') is not null
+         and to_regprocedure('public.rag_assert_corpus_build_scope(uuid,text,text)') is not null
+         and to_regprocedure('public.rag_corpus_build_configuration(text,text)') is not null
+         and to_regprocedure('public.rag_corpus_build_snapshot(text,text,jsonb)') is not null
+         and to_regprocedure('public.rag_corpus_build_receipt(public.corpus_build_requests)') is not null
+         and to_regprocedure('public.rag_keep_corpus_build_header()') is not null
+         and to_regprocedure('public.rag_keep_corpus_build_member()') is not null
+         and to_regprocedure('public.rag_request_corpus_build(uuid,text,text,jsonb)') is not null
+         and to_regprocedure('public.rag_read_corpus_build(uuid,text,text)') is not null
+         and to_regprocedure('public.rag_read_corpus_build_members(uuid,text,text,text,integer)') is not null
+         and to_regprocedure('public.rag_assert_corpus_build_current(public.corpus_build_requests)') is not null
+         and to_regprocedure('public.rag_claim_corpus_build(uuid,text,text,bigint,integer)') is not null
+         and to_regprocedure('public.rag_renew_corpus_build(uuid,text,text,uuid,bigint,integer)') is not null
+         and to_regprocedure('public.rag_abandon_corpus_build(uuid,text,text,uuid,bigint)') is not null
+         and to_regclass('public.corpus_shard_attempts') is not null
+         and to_regclass('public.corpus_shard_intents') is not null
+         and to_regprocedure('public.rag_prepare_corpus_shard_intents(uuid,text,text,uuid,bigint)') is not null
+         and to_regprocedure('public.rag_read_corpus_shard_intents(uuid,text,text,bigint)') is not null
+         and to_regprocedure('public.rag_corpus_shard_input_digest(uuid,text,text,integer)') is not null
+         and to_regprocedure('public.rag_corpus_shard_intent_receipt(public.corpus_shard_attempts)') is not null
+         and to_regprocedure('public.rag_keep_corpus_shard_attempt()') is not null
+         and to_regprocedure('public.rag_keep_corpus_shard_intent()') is not null
+         and to_regprocedure('public.rag_read_corpus_prepared_feed(uuid,text,text,uuid,bigint,integer,integer,jsonb)') is not null
+         and to_regprocedure('public.rag_assert_corpus_feed_headers(public.corpus_build_requests)') is not null
+         and to_regclass('public.corpus_provider_operations') is not null
+         and to_regclass('public.corpus_provider_steps') is not null
+         and to_regclass('public.corpus_provider_observations') is not null
+         and to_regprocedure('public.rag_corpus_provider_dispatch(uuid,text,text,uuid,bigint,integer,text,uuid,text,jsonb)') is not null
+         and to_regprocedure('public.rag_read_corpus_provider_dispatch(uuid,text,text,bigint,integer,text,integer,integer)') is not null
+         and to_regprocedure('public.rag_corpus_dispatch_operation_receipt(public.corpus_provider_operations)') is not null
+         and to_regprocedure('public.rag_corpus_dispatch_step_receipt(public.corpus_provider_steps)') is not null
+         and to_regprocedure('public.rag_corpus_dispatch_source_batch(uuid,integer,integer,jsonb,jsonb)') is not null
+         and to_regprocedure('public.rag_corpus_dispatch_owner_held(uuid)') is not null
+         and to_regprocedure('public.rag_keep_corpus_provider_operation()') is not null
+         and to_regprocedure('public.rag_keep_corpus_provider_step()') is not null
+         and to_regprocedure('public.rag_keep_corpus_provider_observation()') is not null
+         and to_regprocedure('public.rag_corpus_dispatch_pin(public.corpus_provider_operations,text)') is not null
+         and to_regprocedure('public.rag_publication_writer_fingerprint_before_corpus_dispatch(uuid)') is not null
+         and to_regclass('public.corpus_trusted_seal_attempts') is not null
+         and to_regclass('public.corpus_provider_trusted_seals') is not null
+         and to_regclass('public.corpus_trusted_seal_events') is not null
+         and to_regprocedure('public.rag_corpus_trusted_seal(uuid,text,text,uuid,bigint,integer,uuid,text,jsonb)') is not null
+         and to_regprocedure('public.rag_read_corpus_trusted_seal(uuid,text,text,bigint,integer)') is not null
+         and to_regprocedure('public.rag_corpus_trusted_actor(uuid,text)') is not null
+         and to_regprocedure('public.rag_corpus_trusted_seal_receipt(public.corpus_trusted_seal_attempts)') is not null
+         and to_regprocedure('public.rag_corpus_trusted_provider_receipt(public.corpus_provider_trusted_seals)') is not null
+         and to_regprocedure('public.rag_assert_corpus_trusted_seal_owner(public.corpus_trusted_seal_attempts,uuid)') is not null
+         and to_regprocedure('public.rag_assert_corpus_trusted_seal_current(public.corpus_trusted_seal_attempts,uuid,boolean)') is not null
+         and to_regprocedure('public.rag_keep_corpus_trusted_seal_attempt()') is not null
+         and to_regprocedure('public.rag_keep_corpus_trusted_provider_seal()') is not null
+         and to_regprocedure('public.rag_keep_corpus_trusted_seal_event()') is not null
+         ${CORPUS_ROOT_PRIVATE_TABLES.map(n=>"and to_regclass('public."+n+"') is not null").join('\n         ')}
+         ${[...CORPUS_ROOT_PUBLISHER_FUNCTIONS,...CORPUS_SHARED_READER_FUNCTIONS,...CORPUS_ROOT_PRIVATE_HELPERS].map(s=>"and to_regprocedure('public."+s+"') is not null").join('\n         ')}
+         ${CORPUS_CANDIDATE_PRIVATE_TABLES.map(n=>"and to_regclass('public."+n+"') is not null").join('\n         ')}
+         ${CORPUS_BACKUP_PRIVATE_TABLES.map(n=>"and to_regclass('public."+n+"') is not null").join('\n         ')}
+         ${[...CORPUS_BACKUP_FUNCTIONS,...CORPUS_BACKUP_PRIVATE_HELPERS].map(s=>"and to_regprocedure('public."+s+"') is not null").join('\n         ')}
+         ${[...CORPUS_CANDIDATE_READER_FUNCTIONS,...CORPUS_CANDIDATE_PRIVATE_HELPERS,...CORPUS_CANDIDATE_FILTER_FUNCTIONS,...CORPUS_QUERY_RESOURCE_FUNCTIONS].map(s=>"and to_regprocedure('public."+s+"') is not null").join('\n         ')}
+         and to_regprocedure('public.rag_keep_publication_catalog_identity()') is not null
+         and to_regprocedure('public.rag_read_publication_catalog_page(text,text,text[],integer,uuid,boolean)') is not null
          and to_regprocedure('public.rag_read_publication_view(text,text,text[])') is not null
          and to_regprocedure('public.rag_read_publication_source(text,text,text,bigint,bigint,uuid,text,text[],text)') is not null
          and to_regprocedure('public.rag_record_publication_seal(text,text,text,bigint,bigint,uuid,text,text,text,text,text,text,text,text)') is not null
          and to_regprocedure('public.rag_publish_document_generation(text,text,text,bigint,bigint,uuid,text,text)') is not null
+         and to_regclass('public.document_publication_withdrawals') is not null
+         and to_regclass('public.publication_cleanup_requests') is not null
+         and to_regclass('public.publication_request_admissions') is not null
+         and to_regclass('public.publication_reenable_requests') is not null
+         and to_regclass('public.publication_resource_backends') is not null
+         and to_regclass('public.publication_resources') is not null
+         and to_regclass('public.publication_resource_roots') is not null
+         and to_regclass('public.publication_resource_root_members') is not null
+         and to_regclass('public.publication_resource_pins') is not null
+         and to_regclass('public.publication_resource_pin_members') is not null
+         and to_regclass('public.publication_resource_gc_proofs') is not null
+         and to_regclass('public.publication_resource_pin_reconciliations') is not null
+         and to_regclass('public.publication_lifecycle_http_requests') is not null
+         and to_regprocedure('public.rag_request_publication_withdrawal(uuid,text,text,text,bigint,text,text,text[])') is not null
+         and to_regprocedure('public.rag_read_publication_withdrawal(uuid,text,text,text,text[])') is not null
+         and to_regprocedure('public.rag_read_publication_lifecycle_state(text,text,text,text[])') is not null
+         and to_regprocedure('public.rag_read_publication_reenable_preparation(text,text,text,bigint,text[])') is not null
+         and to_regprocedure('public.rag_request_publication_reenable(uuid,text,text,text,bigint,text,text,text,uuid,bigint,text,jsonb,text[])') is not null
+         and to_regprocedure('public.rag_read_publication_reenable_request(uuid,text,text,text,text[])') is not null
+         and to_regprocedure('public.rag_acquire_publication_reader_pin(uuid,text,text,jsonb,text[])') is not null
+         and to_regprocedure('public.rag_finish_publication_reader_pin(uuid,text,text,boolean)') is not null
+         and to_regprocedure('public.rag_inspect_publication_cleanup_references(uuid,text,text,text,text[])') is not null
+         and to_regprocedure('public.rag_bind_publication_lifecycle_http_request(uuid,text,text,text,text[])') is not null
+         and to_regprocedure('public.rag_read_publication_lifecycle_http_request_id(text,text,text,uuid,text[])') is not null
+         and to_regprocedure('public.rag_begin_publication_claim(uuid,text,text[])') is not null
+         and to_regprocedure('public.rag_publish_publication_claim(uuid,bigint,bigint,uuid,text,text)') is not null
          and exists (
            select 1
            from public.rag_schema_migrations

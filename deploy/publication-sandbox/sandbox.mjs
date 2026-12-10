@@ -11,7 +11,7 @@ const secret = () => `Aa1${randomBytes(24).toString('hex')}`;
 
 function run(program, args, options = {}) {
   try {
-    return execFileSync(program, args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, ...options }).trim();
+    return execFileSync(program, args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, timeout: 60000, ...options }).trim();
   } catch {
     // Docker/SDK error output may contain connection strings or credentials.
     throw new Error(`${program} operation failed; inspect the isolated environment locally.`);
@@ -62,6 +62,7 @@ export function createSandbox() {
   const id = randomBytes(12).toString('hex');
   const path = join(RUNTIME, id);
   mkdirSync(path, { mode: 0o700 });
+  try {
   restrictDirectory(path);
   const c = { postgresAdmin: secret(), elasticAdmin: secret(), minioUser: `pub${randomBytes(8).toString('hex')}`,
     minioPassword: secret(), neo4j: secret(), milvusAdmin: secret(),
@@ -86,6 +87,15 @@ export function createSandbox() {
   chmodSync(join(path, 'tls.key'), 0o644);
   chmodSync(join(path, 'tls.crt'), 0o644);
   return id;
+  } catch {
+    // Allocation has not started containers, so only its private directory exists.
+    const ownedPath = folder(id);
+    if (dirname(realpathSync(ownedPath)) !== realpathSync(RUNTIME) || !ownedPath.endsWith(`${sep}${id}`)) {
+      throw new Error('Sandbox allocation failed and its directory could not be safely removed.');
+    }
+    rmSync(ownedPath, { recursive: true, force: false });
+    throw new Error('Sandbox allocation failed; its private directory was removed.');
+  }
 }
 
 export function startSandbox(id) {
@@ -107,10 +117,13 @@ export function destroySandbox(id, confirmation) {
   rmSync(path, { recursive: true, force: false });
 }
 
-export function readSandboxConfig(id) {
+export function readSandboxConfig(id, { bootstrap = false } = {}) {
   const path = folder(id);
   const credentials = JSON.parse(readFileSync(join(path, 'credentials.json'), 'utf8'));
-  const state = JSON.parse(readFileSync(join(path, 'state.json'), 'utf8'));
+  const statePath = join(path, 'state.json');
+  if (bootstrap && existsSync(statePath)) throw new Error('Initialized sandboxes cannot use bootstrap configuration.');
+  // Only an explicit fresh bootstrap may run before connection files exist.
+  const state = bootstrap ? { database: 'publication_sandbox' } : JSON.parse(readFileSync(statePath, 'utf8'));
   const database = state.database ?? 'publication_sandbox';
   if (typeof database !== 'string' || !/^[a-z][a-z0-9_]{0,62}$/.test(database)) throw new Error('Invalid sandbox database.');
   const ports = { postgres: port(id, 'postgres', 5432), elasticsearch: port(id, 'elasticsearch', 9200),

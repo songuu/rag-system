@@ -1,5 +1,7 @@
 'use client';
 
+import { ragAuthFetch as fetch } from '@/lib/security/auth-client';
+
 import React, { useState, useEffect, useRef } from 'react';
 import KnowledgeGraphViewer from '@/components/KnowledgeGraphViewer';
 import type { ModelOverride, ProjectGraphIdentity, Ontology, GraphData } from '@/lib/mirofish/types';

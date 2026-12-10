@@ -1,8 +1,26 @@
 import { queryPostgres, type PostgresQueryClient } from '../postgres/client';
+import { CORPUS_ROOT_PRIVATE_TABLES } from './corpus-root-protocol-sql.mjs';
+import { CORPUS_CANDIDATE_READER_FUNCTIONS, CORPUS_CANDIDATE_PRIVATE_HELPERS, CORPUS_CANDIDATE_PRIVATE_TABLES } from './corpus-candidate-protocol-sql.mjs';
+import {CORPUS_CANDIDATE_FILTER_FUNCTIONS} from './corpus-prefilter-protocol-sql.mjs';
 
 /** Validated on the exact connected publisher role, not on a settings digest. */
 export const PUBLISHER_CAPABILITY_SQL = `
 with targets(name) as (values
+ ${CORPUS_ROOT_PRIVATE_TABLES.map(name => `('public.${name}')`).join(',')},
+ ${CORPUS_CANDIDATE_PRIVATE_TABLES.map(name => `('public.${name}')`).join(',')},
+ ('public.document_publication_withdrawals'),
+ ('public.publication_cleanup_requests'),
+ ('public.publication_request_admissions'),
+ ('public.publication_reenable_requests'),
+ ('public.publication_resource_backends'),
+ ('public.publication_resources'),
+ ('public.publication_resource_roots'),
+ ('public.publication_resource_root_members'),
+ ('public.publication_resource_pins'),
+ ('public.publication_resource_pin_members'),
+ ('public.publication_resource_gc_proofs'),
+ ('public.publication_resource_pin_reconciliations'),
+ ('public.publication_lifecycle_http_requests'),
  ('public.document_publication_collection_reservations'),('public.document_publication_heads'),
  ('public.document_publication_attempts'),('public.document_publication_observations'),
  ('public.document_publication_assets'),('public.document_publication_asset_chunks'),
@@ -11,6 +29,10 @@ with targets(name) as (values
  ('public.publication_requests'),('public.publication_operation_intents'),('public.publication_grant_events'),
  ('public.document_graph_dispatches'), ('public.document_graph_publication_seals'), ('public.document_assets'), ('public.corpora')
 ), required(signature) as (values
+ ('public.rag_begin_publication_claim(uuid,text,text[])'),
+ ('public.rag_publish_publication_claim(uuid,bigint,bigint,uuid,text,text)'),
+ ('public.rag_lock_knowledge_config(text,text,boolean)'),
+ ('public.rag_lock_ingestion_authorization(text,text,text,text)'),
  ('public.rag_publication_control(text,text,text,text,jsonb)'),
  ('public.rag_stage_publication_asset(text,text,text,bigint,bigint,uuid,text,text,text,bytea,bytea,jsonb)'),
  ('public.rag_read_staged_publication_asset(text,text,text,bigint,bigint,uuid,text)'),
@@ -29,6 +51,7 @@ with targets(name) as (values
  ('public.rag_record_document_graph_seal(text,text,text,bigint,bigint,uuid,text,text,text,text)'),
  ('public.rag_record_document_graph_seal(text,text,text,bigint,bigint,uuid,text,text,text,text,text)')
 ), forbidden(signature) as (values
+ ${[...CORPUS_CANDIDATE_READER_FUNCTIONS,...CORPUS_CANDIDATE_PRIVATE_HELPERS,...CORPUS_CANDIDATE_FILTER_FUNCTIONS].map(signature => `('public.${signature}')`).join(',')},
  ('public.rag_enqueue_publication_request(uuid,text,text,text,text,bytea,bytea,jsonb)')
 )
 select exists (select 1 from pg_catalog.pg_roles r where r.rolname=current_user

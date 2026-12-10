@@ -1,13 +1,17 @@
 import { createHash } from 'node:crypto';
 import { canonicalJson } from '../rag/eval/canonical-json';
+import { decodePreparedPublicationChunk } from './prepared-publication-chunk';
+import { parseDocumentMetadata, type DocumentMetadata } from './document-metadata';
 import { queryPostgres, type PostgresQueryClient } from '../postgres/client';
 import type { RagTrustLevel } from '../security/retrieval-scope';
 import type { PublicationAttempt, PublicationScope } from './publication-control-cas';
 
-const MAX_SOURCE_BYTES = 32 * 1024 * 1024;
+const MAX_SOURCE_BYTES = 50 * 1024 * 1024;
 const MAX_VECTOR_BYTES = 8 * 1024 * 1024;
 const MAX_CHUNK_PAYLOAD_BYTES = 12 * 1024 * 1024;
 const MAX_CHUNKS = 1000;
+export const PUBLICATION_ASSET_LIMITS = Object.freeze({ sourceBytes: MAX_SOURCE_BYTES,vectorBytes: MAX_VECTOR_BYTES,
+  chunkPayloadBytes: MAX_CHUNK_PAYLOAD_BYTES,maxChunks: MAX_CHUNKS });
 const DIGEST = /^sha256:[a-f0-9]{64}$/;
 const TRUST = new Set<RagTrustLevel>(['trusted', 'reviewed', 'external', 'quarantined']);
 
@@ -19,6 +23,8 @@ export interface PublicationAssetInput extends PublicationScope {
   originalName: string;
   contentType: string;
   sourceKind: string;
+  documentMetadata?: DocumentMetadata;
+  lexicalProfile?: 'cjk' | 'cjk-smartcn';
   embedding: { model: string; revision: string; dimension: number; indexSchema: string };
   splitter: { name: string; revision: string; chunkSize: number; chunkOverlap: number };
   chunks: readonly { chunkIndex: number; content: string; trustLevel: RagTrustLevel;
@@ -47,6 +53,8 @@ export function preparePublicationAsset(input: PublicationAssetInput): PreparedP
   const originalName = text(input.originalName, 'original name', 512);
   const contentType = text(input.contentType, 'content type', 256);
   const sourceKind = text(input.sourceKind, 'source kind', 64);
+  const documentMetadata=parseDocumentMetadata(input.documentMetadata);
+  if (input.lexicalProfile !== undefined && !['cjk','cjk-smartcn'].includes(input.lexicalProfile)) throw new Error('Invalid publication lexical profile.');
   const embedding = {
     model: text(input.embedding?.model, 'embedding model', 512),
     revision: text(input.embedding?.revision, 'embedding revision', 256),
@@ -98,8 +106,9 @@ export function preparePublicationAsset(input: PublicationAssetInput): PreparedP
   const chunksJson = `[${chunks.map(chunk => chunk.payloadJson).join(',')}]`;
   const contentVersion = sha256(sourceIdentityBytes);
   const manifestJson = canonicalJson({ profile: 'rag-publication-asset/v1', ...scope, contentVersion,
+    ...(input.lexicalProfile === 'cjk-smartcn' ? { lexicalProfile: input.lexicalProfile } : {}),
     source: { originalName, contentType, sourceKind, rawDigest: sha256(sourceBytes),
-      identityDigest: contentVersion }, embedding, splitter, chunks: chunks.map(chunk => chunk.manifest) });
+      identityDigest: contentVersion,...(Object.keys(documentMetadata).length?{documentMetadata}:{}) }, embedding, splitter, chunks: chunks.map(chunk => chunk.manifest) });
   return { ...scope, contentVersion, manifestJson, manifestDigest: sha256(Buffer.from(manifestJson, 'utf8')),
     chunksJson, sourceBytes, sourceIdentityBytes };
 }
@@ -152,8 +161,10 @@ export function validatePublicationAsset(identity: PublicationAssetIdentity, ass
   const sourceBytes = copiedBytes(asset.sourceBytes, 'source');
   const identityBytes = copiedBytes(asset.sourceIdentityBytes, 'source identity');
   const manifest = JSON.parse(asset.manifestJson) as { tenantId?: unknown; corpusId?: unknown; documentId?: unknown;
-    contentVersion?: unknown; source?: { rawDigest?: unknown; identityDigest?: unknown };
-    embedding?: { dimension?: unknown }; chunks?: Array<Record<string, unknown>> };
+    contentVersion?: unknown; source?: { rawDigest?: unknown; identityDigest?: unknown; documentMetadata?:unknown };
+    embedding?: { dimension?: unknown }; chunks?: Array<Record<string, unknown>>; lexicalProfile?: unknown };
+  if (manifest.lexicalProfile !== undefined && !['cjk','cjk-smartcn'].includes(String(manifest.lexicalProfile))) throw new Error('Invalid publication lexical profile.');
+  parseDocumentMetadata(manifest.source?.documentMetadata);
   if (canonicalJson(manifest) !== asset.manifestJson || manifest.tenantId !== scope.tenantId
     || manifest.corpusId !== scope.corpusId || manifest.documentId !== scope.documentId
     || manifest.contentVersion !== asset.contentVersion || manifest.source?.rawDigest !== sha256(sourceBytes)
@@ -172,30 +183,10 @@ export function validatePublicationAsset(identity: PublicationAssetIdentity, ass
   for (let index = 0; index < chunks.length; index++) {
     const chunk = chunks[index];
     const expected = manifest.chunks[index];
-    if (!chunk || !expected || chunk.chunkIndex !== index || expected.chunkIndex !== index
-      || typeof chunk.content !== 'string' || !chunk.content.trim() || Buffer.byteLength(chunk.content, 'utf8') > 65000
-      || typeof chunk.embeddingBase64 !== 'string' || typeof chunk.metadataJson !== 'string' || typeof chunk.descriptorJson !== 'string'
-      || Object.keys(chunk).sort().join(',') !== 'chunkIndex,content,descriptorJson,embeddingBase64,metadataJson') {
-      throw new Error('Invalid publication chunk payload.');
+    if (!expected || expected.chunkIndex !== index || typeof expected.descriptorDigest !== 'string') {
+      throw new Error('Invalid publication chunk manifest entry.');
     }
-    const descriptor = JSON.parse(chunk.descriptorJson) as Record<string, unknown>;
-    if (canonicalJson(descriptor) !== chunk.descriptorJson || descriptor.chunkIndex !== index
-      || expected.descriptorDigest !== sha256(Buffer.from(chunk.descriptorJson, 'utf8'))) {
-      throw new Error('Publication chunk descriptor does not match its manifest.');
-    }
-    const vector = Buffer.from(chunk.embeddingBase64, 'base64');
-    if (vector.length !== dimension * 4 || vector.toString('base64') !== chunk.embeddingBase64) {
-      throw new Error('Invalid publication vector payload.');
-    }
-    for (let coordinate = 0; coordinate < dimension; coordinate++) {
-      if (!Number.isFinite(vector.readFloatLE(coordinate * 4))) throw new Error('Invalid publication vector payload.');
-    }
-    const metadata = JSON.parse(chunk.metadataJson) as unknown;
-    if (!metadata || typeof metadata !== 'object' || Array.isArray(metadata) || canonicalJson(metadata) !== chunk.metadataJson
-      || descriptor.contentDigest !== sha256(Buffer.from(chunk.content, 'utf8')) || descriptor.embeddingDigest !== sha256(vector)
-      || descriptor.metadataDigest !== sha256(Buffer.from(chunk.metadataJson, 'utf8'))) {
-      throw new Error('Publication chunk payload does not match its manifest.');
-    }
+    decodePreparedPublicationChunk({payload:chunk,chunkIndex:index,dimension,sourceDescriptorDigest:expected.descriptorDigest});
   }
   return scope;
 }

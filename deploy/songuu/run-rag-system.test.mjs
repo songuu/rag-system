@@ -168,6 +168,9 @@ test('process environment mode applies the same runtime allowlist for containers
         '  providerQueueLimit: process.env.PROVIDER_ADMISSION_MAX_QUEUE,',
         '  providerQueueWaitMs: process.env.PROVIDER_ADMISSION_WAIT_MS,',
         '  embeddingTimeoutMs: process.env.OLLAMA_EMBEDDING_REQUEST_TIMEOUT_MS,',
+        '  elasticsearchUrl: process.env.ELASTICSEARCH_URL,',
+        '  elasticsearchMode: process.env.RAG_ELASTICSEARCH_MODE,',
+        '  elasticsearchIndex: process.env.ELASTICSEARCH_INDEX,',
         "  hasUnusedRemoteConcurrency: Object.hasOwn(process.env, 'PROVIDER_ADMISSION_CONCURRENCY'),",
         '}));',
       ].join('\n') + '\n'
@@ -190,6 +193,9 @@ test('process environment mode applies the same runtime allowlist for containers
         PROVIDER_ADMISSION_MAX_QUEUE: '8',
         PROVIDER_ADMISSION_WAIT_MS: '10000',
         OLLAMA_EMBEDDING_REQUEST_TIMEOUT_MS: '45000',
+        ELASTICSEARCH_URL: 'http://elasticsearch:9200',
+        RAG_ELASTICSEARCH_MODE: 'active',
+        ELASTICSEARCH_INDEX: 'rag_chunks_v1',
         PROVIDER_ADMISSION_CONCURRENCY: '5',
       },
     });
@@ -206,6 +212,9 @@ test('process environment mode applies the same runtime allowlist for containers
       providerQueueLimit: '8',
       providerQueueWaitMs: '10000',
       embeddingTimeoutMs: '45000',
+      elasticsearchUrl: 'http://elasticsearch:9200',
+      elasticsearchMode: 'active',
+      elasticsearchIndex: 'rag_chunks_v1',
       hasUnusedRemoteConcurrency: false,
     });
   } finally {

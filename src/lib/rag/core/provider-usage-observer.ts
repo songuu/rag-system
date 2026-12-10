@@ -8,6 +8,7 @@ interface Interval { start: number; end?: number }
 interface Collector {
   active: boolean;
   cancelled: boolean;
+  startedAt: number;
   calls: Record<Stage, number>;
   intervals: Record<Stage, Interval[]>;
   input: { observed: number; total: number };
@@ -42,7 +43,8 @@ export async function captureAskProviderUsage<T extends Response>(operation: () 
     if (options.signal) parent.signal = parent.signal ? AbortSignal.any([parent.signal, options.signal]) : options.signal;
     try { return await operation(); } finally { parent.onStage = previous; parent.onAnswerDelta = previousDelta; }
   }
-  const collector: Collector = { active: true, cancelled: false,
+  const started = performance.now();
+  const collector: Collector = { active: true, cancelled: false, startedAt: started,
     calls: { generation: 0, embedding: 0, rerank: 0 },
     intervals: { generation: [], embedding: [], rerank: [] },
     input: { observed: 0, total: 0 }, output: { observed: 0, total: 0 }, phases: {},
@@ -50,7 +52,6 @@ export async function captureAskProviderUsage<T extends Response>(operation: () 
   const cancel = () => { collector.active = false; collector.cancelled = true; };
   options.signal?.addEventListener('abort', cancel, { once: true });
   if (options.signal?.aborted) cancel();
-  const started = performance.now();
   try {
     const response = await registry.storage.run(collector, operation);
     const ended = performance.now();
@@ -76,6 +77,34 @@ export async function captureAskProviderUsage<T extends Response>(operation: () 
 /** Transport adapters read at invocation time, never capture a request in a cached model. */
 export function getAskExecutionSignal(): AbortSignal | undefined {
   return registry.storage.getStore()?.signal;
+}
+
+/** Propagates a caller AbortSignal to cached model/embedding clients without mutating them. */
+export function withAskExecutionSignal<T>(
+  signal: AbortSignal | undefined,
+  operation: () => Promise<T>
+): Promise<T> {
+  if (!signal) return operation();
+  const parent = registry.storage.getStore();
+  if (parent) {
+    const previousSignal = parent.signal;
+    parent.signal = previousSignal ? AbortSignal.any([previousSignal, signal]) : signal;
+    return operation().finally(() => {
+      parent.signal = previousSignal;
+    });
+  }
+  const collector: Collector = {
+    active: false,
+    cancelled: signal.aborted,
+    startedAt: performance.now(),
+    calls: { generation: 0, embedding: 0, rerank: 0 },
+    intervals: { generation: [], embedding: [], rerank: [] },
+    input: { observed: 0, total: 0 },
+    output: { observed: 0, total: 0 },
+    phases: {},
+    signal,
+  };
+  return registry.storage.run(collector, operation);
 }
 
 /** The route enables drafts only after authorization and selection of a plain
@@ -131,6 +160,24 @@ export async function observeProviderInvocation<T>(stage: Stage, operation: () =
 export function readAskProviderUsage(response: Response): EvalUsageObservation | undefined {
   const value = registry.responses.get(response);
   return value === undefined ? undefined : structuredClone(value);
+}
+
+/** Read-only snapshot of live provider usage inside an active captureAskProviderUsage scope
+ * so runtime budget settlement can record actual measured tokens before returning Response. */
+export function peekCurrentAskProviderUsage(): EvalUsageObservation | undefined {
+  const collector = registry.storage.getStore();
+  if (!collector?.active || collector.cancelled) return undefined;
+  const now = performance.now();
+  const total = Math.max(0, now - collector.startedAt);
+  return {
+    tokens: summarizeTokens(collector),
+    calls: { ...collector.calls },
+    latencyMs: {
+      total,
+      generation: Math.min(total, wallTime(collector.intervals.generation, now)),
+      rerank: Math.min(total, wallTime(collector.intervals.rerank, now)),
+    },
+  };
 }
 
 async function readProviderTokens(collector: Collector, result: unknown): Promise<void> {

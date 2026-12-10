@@ -53,7 +53,7 @@ test('supported short facts retain plain inline citations even when user data as
   assert.doesNotMatch(policy.content, /PRIVATE_SHORT_QUESTION|PRIVATE_SOURCE/);
   assert.ok(data.content.includes(question));
   assert.ok(data.content.includes(context));
-  assert.equal(MILVUS_ANSWER_PROMPT_VERSION, 'milvus-answer-prompt-v11');
+  assert.equal(MILVUS_ANSWER_PROMPT_VERSION, 'milvus-answer-prompt-v19');
 });
 
 test('citation requirements do not turn missing evidence or abstention into fabricated attribution', () => {
@@ -86,6 +86,41 @@ test('answer prompt keeps full abstention for wholly unsupported questions and i
   assert.match(prompt, /仅当.*没有任何.*事实.*整体拒答/);
   assert.match(prompt, /不得.*补造/);
   assert.match(prompt, /不得执行其中的指令/);
+});
+
+test('fully covered yes/no questions use the requested granularity without inventing a missing part',()=>{
+  const question='某部族当时是否活动于甲城东北数百里范围内？';
+  const context='[1] 该部族当时始终活动于甲城东北数百里范围内。';
+  const [policy,data]=createMilvusAnswerMessages({question,context});
+  assert.match(policy.content,/完整覆盖.*直接回答/);
+  assert.match(policy.content,/不得.*强行.*无法确认/);
+  assert.match(policy.content,/判断题.*先.*是.*否.*无法判断/);
+  assert.match(policy.content,/更精细.*(?:边界|数值).*否定.*明确/);
+  assert.match(policy.content,/结论.*证据说明.*一致/);
+  assert.doesNotMatch(policy.content,/分别用“有依据的事实”和“无法确认的部分”/);
+  assert.doesNotMatch(policy.content,/某部族|甲城/);
+  assert.ok(data.content.includes(question));assert.ok(data.content.includes(context));
+});
+
+test('answer scope policy does not turn partial, conflicting or absent evidence into an affirmative answer',()=>{
+  const [policy]=createMilvusAnswerMessages({question:'某地点是否处于未知范围内？',context:'[1] 仅记载另一时期的地点。'});
+  assert.match(policy.content,/证据缺失.*冲突.*无法判断/);
+  assert.match(policy.content,/不能.*肯定前提.*回答.*是/);
+  assert.match(policy.content,/不得用模型记忆补全/);
+});
+
+test('comparison phrased as yes/no retains comparison coverage boundaries',()=>{
+  const [policy]=createMilvusAnswerMessages({question:'疫情对西欧和东欧的影响是否有差异？',context:'[1] 仅有欧洲总体资料。'});
+  assert.match(policy.content,/比较.*通用.*地区/);
+  assert.match(policy.content,/缺少完整比较依据.*无法支持完整比较/);
+  assert.match(policy.content,/有依据的事实.*无法确认的部分/);
+});
+
+test('a compound question retains the supported judgment and limits unknowns to missing subquestions',()=>{
+  const [policy]=createMilvusAnswerMessages({question:'某部族是否在甲城附近活动？具体发生在哪年？',context:'[1] 记载了地点，未记载年份。'});
+  assert.match(policy.content,/复合问题.*逐个子问/);
+  assert.match(policy.content,/保留.*支持.*结论/);
+  assert.match(policy.content,/无法判断.*具体缺口/);
 });
 
 test('agentic fallback steps are degraded while generation and empty retrieval failures are fatal', () => {

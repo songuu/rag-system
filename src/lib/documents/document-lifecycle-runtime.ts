@@ -1,5 +1,6 @@
 import { getMilvusInstance } from '../milvus-client';
 import { getMilvusConnectionConfig } from '../milvus-config';
+import { hydrateEmbeddingIndex } from '../embedding-index-persistence';
 import { getElasticsearchClient } from '../elasticsearch/client';
 import { getElasticsearchRuntimeConfig } from '../elasticsearch/config';
 import { replaceElasticsearchDocument } from '../elasticsearch/lexical-index';
@@ -12,8 +13,11 @@ import type { RagTrustLevel } from '../security/retrieval-scope';
 export function createDocumentDeletionPorts(): DocumentDeletionPorts {
   return {
     store: new PostgresDocumentLifecycleStore(),
-    deleteVectors: (document, scope) => getMilvusInstance({ collectionName: getMilvusConnectionConfig().defaultCollection })
-      .deleteManagedDocument(document.documentId, scope),
+    deleteVectors: async (document, scope) => {
+      await hydrateEmbeddingIndex();
+      return getMilvusInstance({ collectionName: getMilvusConnectionConfig().defaultCollection })
+        .deleteManagedDocument(document.documentId, scope);
+    },
     async deleteLexical(document, scope) {
       const postgres = getPostgresClient();
       if (!postgres) throw new Error('Document deletion requires PostgreSQL.');
@@ -24,7 +28,13 @@ export function createDocumentDeletionPorts(): DocumentDeletionPorts {
       const config = getElasticsearchRuntimeConfig();
       const client = await getElasticsearchClient(config);
       if (!client || !await client.indices.exists({ index: config.indexName })) return;
-      await replaceElasticsearchDocument({ client, indexName: config.indexName, identity, documents: [] });
+      await replaceElasticsearchDocument({
+        client,
+        indexName: config.indexName,
+        identity,
+        documents: [],
+        requestTimeoutMs: Math.max(config.requestTimeoutMs, 15_000),
+      });
     },
     async deleteAssets(document, scope) {
       const visual = record(document.metadata.pdf_visual);

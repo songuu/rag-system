@@ -1,7 +1,10 @@
 'use client';
 
+import { ragAuthFetch as fetch } from '@/lib/security/auth-client';
+
 import React, { useState, useRef, useEffect, useCallback } from 'react';
 import Link from 'next/link';
+import { findEquivalentOllamaModel, resolveConfiguredOllamaModel } from '@/lib/ollama-model-name';
 import ReasoningRAGVisualizer from '@/components/ReasoningRAGVisualizer';
 import ThinkingProcessCollapsible from '@/components/ThinkingProcessCollapsible';
 import ReasoningFileManager from '@/components/ReasoningFileManager';
@@ -149,9 +152,9 @@ interface Config {
 
 /** 默认配置 */
 const DEFAULT_CONFIG: Config = {
-  fastModel: 'qwen2.5:0.5b',
+  fastModel: 'llama3.1',
   reasoningModel: 'deepseek-r1:7b',
-  embeddingModel: 'nomic-embed-text',
+  embeddingModel: 'qwen3-embedding',
   topK: 50,
   rerankTopK: 5,
   similarityThreshold: 0.3,
@@ -160,7 +163,7 @@ const DEFAULT_CONFIG: Config = {
   temperature: 0.7,
   thinkingTimeout: 120,
   enableRouting: true,
-  routerModel: 'llama3.2:1b',
+  routerModel: 'llama3.1',
 };
 
 // ==================== 配置面板组件 ====================
@@ -653,9 +656,11 @@ export default function ReasoningRAGPage() {
           provider: m.provider
         })));
         
-        // 如果当前配置的模型不在列表中，选择第一个
-        setConfig(prev => reasoningModels.some((m: { name: string }) => m.name === prev.reasoningModel)
-          ? prev : { ...prev, reasoningModel: reasoningModels[0].name });
+        const preferredReasoning = resolveConfiguredOllamaModel(ollamaData.providerConfig?.reasoning?.model, reasoningModels);
+        setConfig(prev => {
+          const matched = findEquivalentOllamaModel(prev.reasoningModel, reasoningModels) || preferredReasoning;
+          return matched === prev.reasoningModel ? prev : { ...prev, reasoningModel: matched };
+        });
       } else {
         setModelLoadError(ollamaData.message || '未检测到推理模型');
         setModelSuggestion(ollamaData.suggestion || '请安装推理模型或配置远程提供商');
@@ -674,9 +679,11 @@ export default function ReasoningRAGPage() {
           provider: m.provider
         })));
         
-        // 如果当前配置的模型不在列表中，选择第一个
-        setConfig(prev => embedModels.some((m: { name: string }) => m.name === prev.embeddingModel)
-          ? prev : { ...prev, embeddingModel: embedModels[0].name });
+        const preferredEmbed = resolveConfiguredOllamaModel(ollamaData.providerConfig?.embedding?.model, embedModels);
+        setConfig(prev => {
+          const matched = findEquivalentOllamaModel(prev.embeddingModel, embedModels) || preferredEmbed;
+          return matched === prev.embeddingModel ? prev : { ...prev, embeddingModel: matched };
+        });
       }
       
       // 处理 LLM 模型 (快速模型)
@@ -695,9 +702,17 @@ export default function ReasoningRAGPage() {
         }));
         setLlmModels(fastModels);
         
-        // 如果当前选中的快速模型不在列表中，选择第一个
-        setConfig(prev => fastModels.some((m: ModelInfo) => m.id === prev.fastModel)
-          ? prev : { ...prev, fastModel: fastModels[0].id });
+        const preferredFast = resolveConfiguredOllamaModel(
+          ollamaData.providerConfig?.fastLlm?.model || ollamaData.providerConfig?.llm?.model,
+          fastModels
+        );
+        setConfig(prev => {
+          const matchedFast = findEquivalentOllamaModel(prev.fastModel, fastModels) || preferredFast;
+          const matchedRouter = findEquivalentOllamaModel(prev.routerModel, fastModels) || matchedFast;
+          return matchedFast === prev.fastModel && matchedRouter === prev.routerModel
+            ? prev
+            : { ...prev, fastModel: matchedFast, routerModel: matchedRouter };
+        });
       }
       
     }).catch(error => {
@@ -820,68 +835,80 @@ export default function ReasoningRAGPage() {
         
         for (const line of lines) {
           if (line.startsWith('data: ')) {
+            let event: {
+              type?: string;
+              data?: {
+                status?: string;
+                classification?: IntentClassification;
+                lane?: IntentClassification['suggestedLane'];
+                laneName?: string;
+                id?: string;
+                content?: string;
+                fullContent?: string;
+                answer?: string;
+                thinkingProcess?: ThinkingStep[];
+                workflow?: ReasoningRAGResponse['workflow'];
+                routing?: { classification?: IntentClassification };
+                message?: string;
+              };
+            };
             try {
-              const event = JSON.parse(line.slice(6));
-              
-              switch (event.type) {
-                case 'routing':
-                  if (event.data.status === 'complete' && event.data.classification) {
-                    const lane = event.data.classification.suggestedLane;
-                    setRoutingStatus({
-                      isRouting: false,
-                      currentLane: lane,
-                      laneName: getLaneName(lane),
-                      classification: event.data.classification
-                    });
-                    finalRouting = event.data.classification;
-                  }
-                  break;
-                
-                case 'lane_start':
-                  setRoutingStatus(prev => ({
-                    ...prev,
+              event = JSON.parse(line.slice(6));
+            } catch {
+              // 忽略非 JSON 心跳或片段解析错误
+              continue;
+            }
+            switch (event.type) {
+              case 'routing':
+                if (event.data?.status === 'complete' && event.data?.classification) {
+                  const lane = event.data.classification.suggestedLane;
+                  setRoutingStatus({
                     isRouting: false,
-                    currentLane: event.data.lane,
-                    laneName: event.data.laneName
-                  }));
-                  break;
-                
-                case 'thinking':
-                  if (event.data.status === 'completed') {
-                    finalThinking.push(event.data);
-                  }
-                  setStreamingThinking(prev => {
-                    const existing = prev.findIndex(t => t.id === event.data.id);
-                    if (existing >= 0) {
-                      const updated = [...prev];
-                      updated[existing] = event.data;
-                      return updated;
-                    }
-                    return [...prev, event.data];
+                    currentLane: lane,
+                    laneName: getLaneName(lane),
+                    classification: event.data.classification
                   });
-                  break;
-                  
-                case 'generation':
-                  if (event.data.content) {
-                    setStreamingAnswer(event.data.fullContent || event.data.content);
-                    finalAnswer = event.data.fullContent || finalAnswer + event.data.content;
+                  finalRouting = event.data.classification;
+                }
+                break;
+              case 'lane_start':
+                setRoutingStatus(prev => ({
+                  ...prev,
+                  isRouting: false,
+                  currentLane: event.data?.lane ?? prev.currentLane,
+                  laneName: event.data?.laneName ?? prev.laneName
+                }));
+                break;
+              case 'thinking':
+                if (event.data?.status === 'completed') {
+                  finalThinking.push(event.data as unknown as ThinkingStep);
+                }
+                setStreamingThinking(prev => {
+                  const existing = prev.findIndex(t => t.id === event.data?.id);
+                  if (existing >= 0) {
+                    const updated = [...prev];
+                    updated[existing] = event.data as unknown as ThinkingStep;
+                    return updated;
                   }
-                  break;
-                  
-                case 'complete':
-                  finalAnswer = event.data.answer || finalAnswer;
-                  finalThinking = event.data.thinkingProcess || finalThinking;
-                  finalWorkflow = event.data.workflow;
-                  if (event.data.routing) {
-                    finalRouting = event.data.routing.classification;
-                  }
-                  break;
-                  
-                case 'error':
-                  throw new Error(event.data.message);
-              }
-            } catch (parseError) {
-              // 忽略解析错误
+                  return [...prev, event.data as unknown as ThinkingStep];
+                });
+                break;
+              case 'generation':
+                if (event.data?.content) {
+                  setStreamingAnswer(event.data.fullContent || event.data.content);
+                  finalAnswer = event.data.fullContent || finalAnswer + event.data.content;
+                }
+                break;
+              case 'complete':
+                finalAnswer = event.data?.answer || finalAnswer;
+                finalThinking = event.data?.thinkingProcess || finalThinking;
+                finalWorkflow = event.data?.workflow ?? finalWorkflow;
+                if (event.data?.routing?.classification) {
+                  finalRouting = event.data.routing.classification;
+                }
+                break;
+              case 'error':
+                throw new Error(event.data?.message || '推理处理失败');
             }
           }
         }

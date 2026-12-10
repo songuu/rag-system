@@ -15,6 +15,8 @@ const profile = { profileId: 'p1', name: 'Local', provider: 'ollama', model: 'qw
 
 test('Ollama is local-development only and constrained to loopback', () => {
   assert.equal(resolveProviderRuntime(profile, { NODE_ENV: 'development' }).endpoint, 'http://127.0.0.1:11434/v1/chat/completions');
+  assert.equal(resolveProviderRuntime({ ...profile, baseUrl: 'http://localhost:11434' }, { NODE_ENV: 'development' }).endpoint, 'http://localhost:11434/v1/chat/completions');
+  assert.equal(resolveProviderRuntime({ ...profile, baseUrl: 'http://localhost:11434/' }, { NODE_ENV: 'development' }).endpoint, 'http://localhost:11434/v1/chat/completions');
   assert.throws(() => resolveProviderRuntime(profile, { NODE_ENV: 'production' }), /development only/i);
   assert.throws(() => resolveProviderRuntime({ ...profile, baseUrl: 'http://10.0.0.8:11434/v1' }, { NODE_ENV: 'development' }), /loopback/i);
 });

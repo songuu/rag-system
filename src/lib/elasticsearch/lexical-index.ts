@@ -240,6 +240,7 @@ export async function bulkIndexElasticsearchDocuments(input: {
   indexName: string;
   documents: ElasticsearchLexicalDocument[];
   signal?: AbortSignal;
+  requestTimeoutMs?: number;
 }): Promise<number> {
   if (input.documents.length === 0) return 0;
   const operations: Record<string, unknown>[] = [];
@@ -280,6 +281,7 @@ export async function replaceElasticsearchDocument(input: {
   identity: { tenantId: string; corpusId: string; documentId: string };
   documents: ElasticsearchLexicalDocument[];
   signal?: AbortSignal;
+  requestTimeoutMs?: number;
 }): Promise<number> {
   const tenantId = requiredScalar(input.identity.tenantId, 'tenantId', 128);
   const corpusId = requiredScalar(input.identity.corpusId, 'corpusId', 128);
@@ -308,7 +310,10 @@ export async function replaceElasticsearchDocument(input: {
         ],
       },
     },
-  }, { signal: input.signal }));
+  }, {
+    signal: input.signal,
+    ...(input.requestTimeoutMs ? { requestTimeout: input.requestTimeoutMs } : {}),
+  }));
   if (isRecord(deletion) && (deletion.timed_out === true || Number(deletion.version_conflicts ?? 0) > 0
     || (Array.isArray(deletion.failures) && deletion.failures.length > 0))) {
     throw new Error('Elasticsearch document replacement deletion failed.');

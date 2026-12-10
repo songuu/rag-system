@@ -1,7 +1,11 @@
 'use client';
 
+import { ragAuthFetch as fetch } from '@/lib/security/auth-client';
+
 import React, { useState, useMemo, useEffect, useRef } from 'react';
 import AnswerProcessingPanel from '@/components/AnswerProcessingPanel';
+import CitationPagePreview from '@/components/citations/CitationPagePreview';
+import {parseCitationPageImage} from '@/lib/rag/citations/page-preview-contract';
 import { parseCitationReferences } from '@/lib/rag/citations/reference-parser';
 import type { RagCitationItem, RagCitationPreview } from '@/lib/rag/citations/types';
 import type { ConversationMessage } from '@/lib/indexeddb';
@@ -90,11 +94,13 @@ function CitationSourceModal({ item, partition, onClose }: {
             relations.push({ source: relation.source, predicate: relation.predicate, target: relation.target, fact: relation.fact });
           }
         }
+        const pageImage = parseCitationPageImage(candidate.pageImage);
         if (active) setPreview({
           success: true, content: candidate.content, contentTruncated: candidate.contentTruncated,
           ...(typeof candidate.source === 'string' ? { source: candidate.source } : {}),
           ...(Number.isSafeInteger(candidate.page) && (candidate.page as number) > 0 ? { page: candidate.page as number } : {}),
           ...(relations.length ? { relations } : {}),
+          ...(pageImage ? {pageImage} : {}),
         });
       } catch {
         // An old token or a failed authorization must never reveal a cached passage.
@@ -133,6 +139,7 @@ function CitationSourceModal({ item, partition, onClose }: {
           {(preview.source || preview.page) && <p className="mb-3 text-xs text-gray-600">{preview.source}{preview.page ? ` · 第 ${preview.page} 页` : ''}</p>}
           <p className="whitespace-pre-wrap text-sm leading-relaxed">{preview.content}</p>
           {preview.contentTruncated && <p className="mt-2 text-xs text-amber-800">原文片段已截断，以上内容不代表完整文档。</p>}
+          {preview.pageImage ? <CitationPagePreview page={preview.pageImage}/> : null}
           {preview.relations?.length ? <section className="mt-4 border-t pt-3" aria-label="关系依据">
             <h4 className="mb-2 text-sm font-semibold">关系依据</h4>
             <ul className="space-y-2 text-sm">{preview.relations.map((relation, index) => <li key={index}>
@@ -602,6 +609,14 @@ export default function ChatMessage({ message, currentQuery, highlightMatchingTe
               <p role="status" className="mt-2 text-xs text-gray-500">{citationAccessStatus === 'loading' ? '正在核验引用身份…' : '引用身份暂未通过校验，来源入口已停用。'}</p>}
             {message.type === 'assistant' && message.citations?.status === 'available' && citationAccessStatus === 'ready' && citationClockOffsetMs !== null && citationItems.size === 0 &&
               <p role="status" className="mt-2 text-xs text-gray-500">引用已过期或不属于当前账号及知识库，请重新提问获取有效来源。</p>}
+            {message.type === 'assistant' && message.validation?.status === 'repaired' && message.validation.strictEvidence &&
+              <p role="status" className="mt-2 text-xs text-emerald-700">严格证据模式已完成单次引用格式校验修复。</p>}
+            {message.type === 'assistant' && message.validation?.status === 'partial' &&
+              <p role="status" className="mt-2 text-xs text-amber-800">严格证据模式下仅保留有来源支撑的陈述，未核验内容已过滤。</p>}
+            {message.type === 'assistant' && message.validation?.status === 'abstained' && message.validation.strictEvidence &&
+              <p role="status" className="mt-2 text-xs text-amber-800">严格证据模式下当前资料不足以核验该问题，已按拒答策略返回。</p>}
+            {message.type === 'assistant' && message.validation?.status === 'retracted' &&
+              <p role="status" className="mt-2 text-xs text-red-700">该回答未能通过最终权限或引用核验，已撤回且未写入会话历史。</p>}
             
             {/* 时间和 Trace ID */}
             <div className={`flex items-center justify-between mt-2 text-xs ${

@@ -1,3 +1,14 @@
+import {CORPUS_BUILD_FUNCTIONS,CORPUS_BUILD_PRIVATE_HELPERS,CORPUS_BUILD_OPERATOR_CAPABILITY_SQL} from '../src/lib/documents/corpus-build-capability-sql.mjs';
+import {CORPUS_TRUSTED_SEAL_FUNCTIONS,CORPUS_TRUSTED_SEAL_ALL_PRIVATE_HELPERS,CORPUS_TRUSTED_SEAL_CAPABILITY_SQL} from '../src/lib/documents/corpus-trusted-seal-capability-sql.mjs';
+import {CORPUS_ROOT_PUBLISHER_FUNCTIONS,CORPUS_SHARED_READER_FUNCTIONS,CORPUS_ROOT_ALL_PRIVATE_HELPERS,CORPUS_ROOT_CAPABILITY_SQL} from '../src/lib/documents/corpus-root-capability-sql.mjs';
+import {CORPUS_CANDIDATE_READER_FUNCTIONS,CORPUS_CANDIDATE_ALL_PRIVATE_HELPERS,CORPUS_CANDIDATE_CAPABILITY_SQL} from '../src/lib/documents/corpus-candidate-capability-sql.mjs';
+import {CORPUS_CANDIDATE_PRIVATE_HELPERS,CORPUS_CANDIDATE_PRIVATE_TABLES} from '../src/lib/documents/corpus-candidate-protocol-sql.mjs';
+import {CORPUS_CANDIDATE_FILTER_FUNCTIONS} from '../src/lib/documents/corpus-prefilter-protocol-sql.mjs';
+import {CORPUS_FILTERED_READER_FUNCTIONS,CORPUS_FILTERED_READER_ALL_PRIVATE_HELPERS,CORPUS_FILTERED_READER_CAPABILITY_SQL} from '../src/lib/documents/corpus-filtered-reader-capability-sql.mjs';
+import {CORPUS_QUERY_RESOURCE_FUNCTIONS} from '../src/lib/documents/corpus-query-protocol-sql.mjs';
+import {CORPUS_BACKUP_FUNCTIONS,CORPUS_BACKUP_PRIVATE_HELPERS,CORPUS_BACKUP_PRIVATE_TABLES} from '../src/lib/documents/corpus-backup-protocol-sql.mjs';
+import {CORPUS_BACKUP_ALL_PRIVATE_HELPERS,CORPUS_BACKUP_CAPABILITY_SQL} from '../src/lib/documents/corpus-backup-capability-sql.mjs';
+import {CORPUS_QUERY_READER_FUNCTIONS,CORPUS_QUERY_READER_ALL_PRIVATE_HELPERS,CORPUS_QUERY_READER_CAPABILITY_SQL} from '../src/lib/documents/corpus-query-reader-capability-sql.mjs';
 import { createHash } from 'node:crypto';
 import { readFile, readdir } from 'node:fs/promises';
 import path from 'node:path';
@@ -38,6 +49,87 @@ const DIRECT_READONLY_TABLES = Object.freeze([
   'public.elasticsearch_lexical_outbox',
 ]);
 const DIRECT_READONLY_TABLE_LIST = DIRECT_READONLY_TABLES.join(', ');
+const AUTH_TABLE_COLUMNS = Object.freeze({
+  rag_auth_principals: 'id, issuer, subject, display_name, disabled, system_administrator, created_at',
+  rag_workspace_members: 'principal_id, tenant_id, role',
+  rag_knowledge_members: 'principal_id, tenant_id, corpus_id, role',
+  rag_auth_login_transactions: 'token_hash, state, nonce, pkce_verifier, created_at, expires_at',
+  rag_auth_sessions: 'token_hash, principal_id, created_at, expires_at, revoked_at',
+  rag_auth_api_credentials: 'id, token_hash, principal_id, tenant_id, corpus_id, role, created_at, expires_at, revoked_at',
+  rag_auth_audit_events: 'id, action, principal_id, tenant_id, corpus_id, credential_id, created_at, actor_database_role, details',
+});
+
+function revokeAuthPrivileges(quotedRole) {
+  return [
+    `revoke all privileges on table ${Object.keys(AUTH_TABLE_COLUMNS).map(name => `public.${name}`).join(', ')} from ${quotedRole}`,
+    // Table revocation alone does not remove historical column-level grants.
+    ...Object.entries(AUTH_TABLE_COLUMNS).map(([name, columns]) =>
+      `revoke all privileges (${columns}) on table public.${name} from ${quotedRole}`),
+  ];
+}
+
+const KNOWLEDGE_CONFIG_COLUMNS = Object.freeze({
+  knowledge_base_config_heads: 'tenant_id, corpus_id, version, draft_revision, active_revision, updated_at',
+  knowledge_base_config_revisions: 'tenant_id, corpus_id, revision, config_json, config_digest, index_fingerprint, actor_id, source, created_at',
+  knowledge_base_config_audit_events: 'id, tenant_id, corpus_id, action, actor_id, revision, created_at, actor_database_role',
+});
+function revokeKnowledgeConfigPrivileges(quotedRole) {
+  return [
+    `revoke all privileges on table ${Object.keys(KNOWLEDGE_CONFIG_COLUMNS).map(name => `public.${name}`).join(', ')} from ${quotedRole}`,
+    ...Object.entries(KNOWLEDGE_CONFIG_COLUMNS).map(([name, columns]) =>
+      `revoke all privileges (${columns}) on table public.${name} from ${quotedRole}`),
+    `revoke all privileges on function public.rag_knowledge_config_has_publications(text,text) from ${quotedRole}`,
+    `revoke all privileges on function public.rag_lock_knowledge_config(text,text,boolean) from ${quotedRole}`,
+  ];
+}
+
+const INGESTION_COLUMNS = Object.freeze({
+  ingestion_uploads: 'upload_id, tenant_id, corpus_id, byte_size, chunk_count, raw_sha256, created_at',
+  ingestion_upload_chunks: 'upload_id, chunk_index, data',
+  ingestion_jobs: 'id, tenant_id, corpus_id, request_id, document_id, upload_id, filename, content_type, expected_chunk_hash, input_digest, actor_id, access_mode, submitted_role, api_credential_id, knowledge_json, status, attempts, max_attempts, next_attempt_at, lease_token, lease_generation, lease_expires_at, error_code, created_at, updated_at',
+  ingestion_manual_retries: 'tenant_id, corpus_id, parent_request_id, retry_request_id, root_request_id, depth, intent_digest, created_at',
+});
+function revokeIngestionPrivileges(quotedRole) {
+  return [
+    `revoke all privileges on table ${Object.keys(INGESTION_COLUMNS).map(name => `public.${name}`).join(', ')} from ${quotedRole}`,
+    ...Object.entries(INGESTION_COLUMNS).map(([name, columns]) =>
+      `revoke all privileges (${columns}) on table public.${name} from ${quotedRole}`),
+    `revoke all privileges on function public.rag_lock_ingestion_authorization(text,text,text,text) from ${quotedRole}`,
+    `revoke all privileges on function public.rag_ingestion_retry_blocked(text,text,uuid) from ${quotedRole}`,
+    `revoke all privileges on function public.rag_guard_ingestion_manual_retry() from ${quotedRole}`,
+  ];
+}
+
+const RETRIEVAL_RECORD_COLUMNS = 'execution_id,correlation_request_id,entrypoint,actor_id,tenant_id,corpus_id,config_source,config_revision,config_digest,index_fingerprint,started_at,ended_at,elapsed_ms,terminal,code,result_count,embedding_executed,stage_names,stage_states,stage_elapsed_ms,stage_input_counts,stage_output_counts,eval_run_id';
+function revokeRetrievalRecordPrivileges(quotedRole) {
+  return [
+    `revoke all privileges on table public.retrieval_records from ${quotedRole}`,
+    `revoke all privileges (${RETRIEVAL_RECORD_COLUMNS},recorded_at,expires_at) on table public.retrieval_records from ${quotedRole}`,
+    `revoke all privileges on function public.rag_keep_retrieval_record() from ${quotedRole}`,
+  ];
+}
+
+const COMMERCIAL_EXTENSION_TABLES = Object.freeze([
+  'connector_source_acl_mappings',
+  'connector_sync_checkpoints',
+  'connector_sync_checkpoint_history',
+  'workspace_usage_quotas',
+  'workspace_budget_reservations',
+  'workspace_usage_ledger',
+  'source_corpus_epochs',
+  'source_catalog',
+  'source_versions',
+  'source_parsed_artifacts',
+  'source_change_events',
+  'source_route_dependencies',
+  'source_explorations',
+  'source_lifecycle_receipts',
+]);
+function revokeCommercialExtensionsPrivileges(quotedRole) {
+  return [
+    `revoke all privileges on table ${COMMERCIAL_EXTENSION_TABLES.map(name => `public.${name}`).join(', ')} from ${quotedRole}`,
+  ];
+}
 
 export class MigrationRunnerError extends Error {
   constructor(message) {
@@ -357,6 +449,28 @@ export async function grantApplicationRole(client, role) {
     'PostgreSQL application role grants failed.',
     async () => {
       for (const statement of [
+        ...revokeAuthPrivileges(quotedRole),
+        ...revokeKnowledgeConfigPrivileges(quotedRole),
+        ...revokeIngestionPrivileges(quotedRole),
+        ...revokeRetrievalRecordPrivileges(quotedRole),
+        `grant select (${RETRIEVAL_RECORD_COLUMNS},recorded_at,expires_at) on table public.retrieval_records to ${quotedRole}`,
+        `grant insert (${RETRIEVAL_RECORD_COLUMNS}) on table public.retrieval_records to ${quotedRole}`,
+        `grant delete on table public.retrieval_records to ${quotedRole}`,
+        `grant select, insert, delete on table public.ingestion_uploads, public.ingestion_upload_chunks to ${quotedRole}`,
+        `grant update (byte_size, chunk_count, raw_sha256) on table public.ingestion_uploads to ${quotedRole}`,
+        `grant select, insert on table public.ingestion_jobs to ${quotedRole}`,
+        `grant select, insert on table public.ingestion_manual_retries to ${quotedRole}`,
+        `grant execute on function public.rag_ingestion_retry_blocked(text,text,uuid) to ${quotedRole}`,
+        `grant update (status, attempts, next_attempt_at, lease_token, lease_generation, lease_expires_at, error_code, updated_at) on table public.ingestion_jobs to ${quotedRole}`,
+        `grant execute on function public.rag_lock_ingestion_authorization(text,text,text,text) to ${quotedRole}`,
+        `grant select on table public.knowledge_base_config_heads to ${quotedRole}`,
+        `grant insert (tenant_id, corpus_id) on table public.knowledge_base_config_heads to ${quotedRole}`,
+        `grant update (version, draft_revision, active_revision, updated_at) on table public.knowledge_base_config_heads to ${quotedRole}`,
+        `grant select, insert on table public.knowledge_base_config_revisions to ${quotedRole}`,
+        `grant select on table public.knowledge_base_config_audit_events to ${quotedRole}`,
+        `grant insert (id, tenant_id, corpus_id, action, actor_id, revision) on table public.knowledge_base_config_audit_events to ${quotedRole}`,
+        `grant execute on function public.rag_knowledge_config_has_publications(text,text) to ${quotedRole}`,
+        `grant execute on function public.rag_lock_knowledge_config(text,text,boolean) to ${quotedRole}`,
         `revoke insert, update, delete, truncate, references, trigger on table
            public.rag_schema_migrations, public.tenants, public.corpora,
            public.prompt_optimizer_versions
@@ -369,6 +483,19 @@ export async function grantApplicationRole(client, role) {
         `grant usage on schema public to ${quotedRole}`,
         `grant select on table public.rag_schema_migrations to ${quotedRole}`,
         `grant select on table public.tenants, public.corpora to ${quotedRole}`,
+        `grant select on table public.rag_auth_principals to ${quotedRole}`,
+        `grant insert (id, issuer, subject, display_name) on table public.rag_auth_principals to ${quotedRole}`,
+        `grant update (display_name) on table public.rag_auth_principals to ${quotedRole}`,
+        `grant select on table public.rag_workspace_members, public.rag_knowledge_members to ${quotedRole}`,
+        `grant select, insert, delete on table public.rag_auth_login_transactions to ${quotedRole}`,
+        `grant select on table public.rag_auth_sessions, public.rag_auth_api_credentials to ${quotedRole}`,
+        `grant insert (token_hash, principal_id, created_at, expires_at) on table public.rag_auth_sessions to ${quotedRole}`,
+        `grant insert (id, token_hash, principal_id, tenant_id, corpus_id, role, created_at, expires_at)
+         on table public.rag_auth_api_credentials to ${quotedRole}`,
+        `grant update (revoked_at) on table public.rag_auth_sessions, public.rag_auth_api_credentials to ${quotedRole}`,
+        `grant select on table public.rag_auth_audit_events to ${quotedRole}`,
+        `grant insert (id, action, principal_id, tenant_id, corpus_id, credential_id, created_at)
+         on table public.rag_auth_audit_events to ${quotedRole}`,
         `revoke all privileges on table
            public.document_publication_heads, public.document_publication_attempts,
            public.document_publication_observations, public.document_publication_collection_reservations
@@ -383,10 +510,105 @@ export async function grantApplicationRole(client, role) {
         `revoke all privileges on table public.document_publication_provider_seals from ${quotedRole}`,
         `revoke all privileges on table public.document_publication_prior_assets,
            public.document_publication_receipts from ${quotedRole}`,
+        `revoke all privileges on function public.rag_publication_control_before_lifecycle_epoch(text,text,text,text,jsonb) from ${quotedRole}`,
+        `revoke all privileges on function public.rag_publish_document_generation_before_lifecycle_epoch(text,text,text,bigint,bigint,uuid,text,text) from ${quotedRole}`,
+        `revoke all privileges on function public.rag_enqueue_publication_request_before_lifecycle_epoch(uuid,text,text,text,text,bytea,bytea,jsonb) from ${quotedRole}`,
+        `revoke all privileges on function public.rag_request_publication_withdrawal_before_runtime(uuid,text,text,text,bigint,text,text,text[]) from ${quotedRole}`,
+        `revoke all privileges on table public.corpus_build_requests, public.corpus_build_members from ${quotedRole}`,
+        `revoke all privileges on function public.rag_corpus_build_frame(text[]) from ${quotedRole}`,
+        `revoke all privileges on function public.rag_corpus_build_hash(text[]) from ${quotedRole}`,
+        `revoke all privileges on function public.rag_corpus_build_shard(text) from ${quotedRole}`,
+        `revoke all privileges on function public.rag_assert_corpus_build_scope(uuid,text,text) from ${quotedRole}`,
+        `revoke all privileges on function public.rag_corpus_build_configuration(text,text) from ${quotedRole}`,
+        `revoke all privileges on function public.rag_corpus_build_snapshot(text,text,jsonb) from ${quotedRole}`,
+        `revoke all privileges on function public.rag_corpus_build_receipt(public.corpus_build_requests) from ${quotedRole}`,
+        `revoke all privileges on function public.rag_keep_corpus_build_header() from ${quotedRole}`,
+        `revoke all privileges on function public.rag_keep_corpus_build_member() from ${quotedRole}`,
+        `revoke all privileges on function public.rag_request_corpus_build(uuid,text,text,jsonb) from ${quotedRole}`,
+        `revoke all privileges on function public.rag_read_corpus_build(uuid,text,text) from ${quotedRole}`,
+        `revoke all privileges on function public.rag_read_corpus_build_members(uuid,text,text,text,integer) from ${quotedRole}`,
+        `revoke all privileges on function public.rag_assert_corpus_build_current(public.corpus_build_requests) from ${quotedRole}`,
+        `revoke all privileges on function public.rag_claim_corpus_build(uuid,text,text,bigint,integer) from ${quotedRole}`,
+        `revoke all privileges on function public.rag_renew_corpus_build(uuid,text,text,uuid,bigint,integer) from ${quotedRole}`,
+        `revoke all privileges on function public.rag_abandon_corpus_build(uuid,text,text,uuid,bigint) from ${quotedRole}`,
+        `revoke all privileges on table public.corpus_shard_attempts, public.corpus_shard_intents from ${quotedRole}`,
+        `revoke all privileges on function public.rag_prepare_corpus_shard_intents(uuid,text,text,uuid,bigint) from ${quotedRole}`,
+        `revoke all privileges on function public.rag_read_corpus_shard_intents(uuid,text,text,bigint) from ${quotedRole}`,
+        `revoke all privileges on function public.rag_corpus_shard_input_digest(uuid,text,text,integer) from ${quotedRole}`,
+        `revoke all privileges on function public.rag_corpus_shard_intent_receipt(public.corpus_shard_attempts) from ${quotedRole}`,
+        `revoke all privileges on function public.rag_keep_corpus_shard_attempt() from ${quotedRole}`,
+        `revoke all privileges on function public.rag_keep_corpus_shard_intent() from ${quotedRole}`,
+        `revoke all privileges on function public.rag_keep_publication_catalog_identity() from ${quotedRole}`,
+        `revoke all privileges on function public.rag_read_publication_catalog_page(text,text,text[],integer,uuid,boolean) from ${quotedRole}`,
+        `grant execute on function public.rag_read_publication_catalog_page(text,text,text[],integer,uuid,boolean) to ${quotedRole}`,
+        // T07: revoke historical grants before exposing the bounded HTTP/read protocols.
+        `revoke all privileges on table public.document_publication_withdrawals, public.publication_cleanup_requests, public.publication_request_admissions, public.publication_reenable_requests, public.publication_resource_backends, public.publication_resources, public.publication_resource_roots, public.publication_resource_root_members, public.publication_resource_pins, public.publication_resource_pin_members, public.publication_resource_gc_proofs, public.publication_resource_pin_reconciliations, public.publication_lifecycle_http_requests from ${quotedRole}`,
+        `revoke all privileges on function public.rag_keep_publication_withdrawal_immutable() from ${quotedRole}`,
+        `revoke all privileges on function public.rag_publication_withdrawal_receipt(public.document_publication_withdrawals) from ${quotedRole}`,
+        `revoke all privileges on function public.rag_request_publication_withdrawal(uuid,text,text,text,bigint,text,text,text[]) from ${quotedRole}`,
+        `revoke all privileges on function public.rag_read_publication_withdrawal(uuid,text,text,text,text[]) from ${quotedRole}`,
+        `revoke all privileges on function public.rag_assert_publication_lifecycle_scope(text,text,text,text[]) from ${quotedRole}`,
+        `revoke all privileges on function public.rag_assert_publication_submitter(jsonb,text,text) from ${quotedRole}`,
+        `revoke all privileges on function public.rag_assert_publication_knowledge(jsonb,text,text) from ${quotedRole}`,
+        `revoke all privileges on function public.rag_publication_control(text,text,text,text,jsonb) from ${quotedRole}`,
+        `revoke all privileges on function public.rag_publish_document_generation(text,text,text,bigint,bigint,uuid,text,text) from ${quotedRole}`,
+        `revoke all privileges on function public.rag_enqueue_publication_request(uuid,text,text,text,text,bytea,bytea,jsonb) from ${quotedRole}`,
+        `revoke all privileges on function public.rag_reenable_receipt(public.publication_reenable_requests) from ${quotedRole}`,
+        `revoke all privileges on function public.rag_read_publication_reenable_source(text,text,text,bigint,text[]) from ${quotedRole}`,
+        `revoke all privileges on function public.rag_read_publication_reenable_preparation(text,text,text,bigint,text[]) from ${quotedRole}`,
+        `revoke all privileges on function public.rag_request_publication_reenable(uuid,text,text,text,bigint,text,text,text,uuid,bigint,text,jsonb,text[]) from ${quotedRole}`,
+        `revoke all privileges on function public.rag_read_publication_reenable_request(uuid,text,text,text,text[]) from ${quotedRole}`,
+        `revoke all privileges on function public.rag_read_publication_lifecycle_state(text,text,text,text[]) from ${quotedRole}`,
+        `revoke all privileges on function public.rag_claim_publication_request(uuid) from ${quotedRole}`,
+        `revoke all privileges on function public.rag_begin_publication_claim(uuid,text,text[]) from ${quotedRole}`,
+        `revoke all privileges on function public.rag_publish_publication_claim(uuid,bigint,bigint,uuid,text,text) from ${quotedRole}`,
+        `revoke all privileges on function public.rag_guard_publication_backend_identity() from ${quotedRole}`,
+        `revoke all privileges on function public.rag_guard_publication_resource_identity() from ${quotedRole}`,
+        `revoke all privileges on function public.rag_keep_publication_reference_evidence() from ${quotedRole}`,
+        `revoke all privileges on function public.rag_guard_publication_root_identity() from ${quotedRole}`,
+        `revoke all privileges on function public.rag_guard_publication_root_member() from ${quotedRole}`,
+        `revoke all privileges on function public.rag_reference_resource(text,text,text) from ${quotedRole}`,
+        `revoke all privileges on function public.rag_register_publication_resource_root(uuid,text,text,text,text,bigint,text,jsonb,boolean) from ${quotedRole}`,
+        `revoke all privileges on function public.rag_track_publication_resource_root() from ${quotedRole}`,
+        `revoke all privileges on function public.rag_guard_publication_resource_pin() from ${quotedRole}`,
+        `revoke all privileges on function public.rag_guard_publication_pin_member() from ${quotedRole}`,
+        `revoke all privileges on function public.rag_publication_resource_pin_receipt(public.publication_resource_pins) from ${quotedRole}`,
+        `revoke all privileges on function public.rag_insert_publication_resource_pin(uuid,text,text,text,uuid[],jsonb) from ${quotedRole}`,
+        `revoke all privileges on function public.rag_acquire_publication_reader_pin(uuid,text,text,jsonb,text[]) from ${quotedRole}`,
+        `revoke all privileges on function public.rag_acquire_publication_coordinator_pin(uuid,text,jsonb) from ${quotedRole}`,
+        `revoke all privileges on function public.rag_acquire_publication_backup_pin(uuid,jsonb) from ${quotedRole}`,
+        `revoke all privileges on function public.rag_finish_publication_resource_pin(uuid,text,text,text,boolean) from ${quotedRole}`,
+        `revoke all privileges on function public.rag_finish_publication_reader_pin(uuid,text,text,boolean) from ${quotedRole}`,
+        `revoke all privileges on function public.rag_finish_publication_backup_pin(uuid,boolean) from ${quotedRole}`,
+        `revoke all privileges on function public.rag_publication_writer_fingerprint(uuid) from ${quotedRole}`,
+        `revoke all privileges on function public.rag_guard_publication_writer_fence() from ${quotedRole}`,
+        `revoke all privileges on function public.rag_attest_publication_reference_backend(text,uuid,text,text) from ${quotedRole}`,
+        `revoke all privileges on function public.rag_attest_publication_writer_drained(text,uuid,text,text) from ${quotedRole}`,
+        `revoke all privileges on function public.rag_retire_publication_resource_root(uuid,text) from ${quotedRole}`,
+        `revoke all privileges on function public.rag_set_publication_root_retention(uuid,timestamptz,text) from ${quotedRole}`,
+        `revoke all privileges on function public.rag_release_publication_resource_root(uuid,text) from ${quotedRole}`,
+        `revoke all privileges on function public.rag_reconcile_publication_resource_pin(uuid,text) from ${quotedRole}`,
+        `revoke all privileges on function public.rag_inspect_publication_cleanup_references(uuid,text,text,text,text[]) from ${quotedRole}`,
+        `revoke all privileges on function public.rag_reserve_publication_resource_gc(uuid,text,text,text,text[],uuid) from ${quotedRole}`,
+        `revoke all privileges on function public.rag_publication_lifecycle_http_request_id(uuid,text,text,text) from ${quotedRole}`,
+        `revoke all privileges on function public.rag_bind_publication_lifecycle_http_request(uuid,text,text,text,text[]) from ${quotedRole}`,
+        `revoke all privileges on function public.rag_read_publication_lifecycle_http_request_id(text,text,text,uuid,text[]) from ${quotedRole}`,
+        `grant execute on function public.rag_request_publication_withdrawal(uuid,text,text,text,bigint,text,text,text[]) to ${quotedRole}`,
+        `grant execute on function public.rag_read_publication_withdrawal(uuid,text,text,text,text[]) to ${quotedRole}`,
+        `grant execute on function public.rag_read_publication_lifecycle_state(text,text,text,text[]) to ${quotedRole}`,
+        `grant execute on function public.rag_read_publication_reenable_preparation(text,text,text,bigint,text[]) to ${quotedRole}`,
+        `grant execute on function public.rag_request_publication_reenable(uuid,text,text,text,bigint,text,text,text,uuid,bigint,text,jsonb,text[]) to ${quotedRole}`,
+        `grant execute on function public.rag_read_publication_reenable_request(uuid,text,text,text,text[]) to ${quotedRole}`,
+        `grant execute on function public.rag_acquire_publication_reader_pin(uuid,text,text,jsonb,text[]) to ${quotedRole}`,
+        `grant execute on function public.rag_finish_publication_reader_pin(uuid,text,text,boolean) to ${quotedRole}`,
+        `grant execute on function public.rag_inspect_publication_cleanup_references(uuid,text,text,text,text[]) to ${quotedRole}`,
+        `grant execute on function public.rag_bind_publication_lifecycle_http_request(uuid,text,text,text,text[]) to ${quotedRole}`,
+        `grant execute on function public.rag_read_publication_lifecycle_http_request_id(text,text,text,uuid,text[]) to ${quotedRole}`,
         `grant execute on function public.rag_read_publication_view(text,text,text[]) to ${quotedRole}`,
         `grant execute on function public.rag_read_document_graph_view(text,text,text[]) to ${quotedRole}`,
         `grant execute on function public.rag_read_document_graph_snapshot(text,text,text,text[]) to ${quotedRole}`,
         `grant execute on function public.rag_read_publication_source(text,text,text,bigint,bigint,uuid,text,text[],text) to ${quotedRole}`,
+        `grant execute on function public.rag_read_publication_chunk(text,text,text,bigint,bigint,uuid,text,text[],text,integer) to ${quotedRole}`,
         `grant execute on function public.rag_enqueue_publication_request(uuid,text,text,text,text,bytea,bytea,jsonb),
            public.rag_read_publication_request_state(uuid,text,text,text),
            public.rag_read_publication_request_result(uuid,text,text,text) to ${quotedRole}`,
@@ -417,6 +639,8 @@ export async function grantApplicationRole(client, role) {
          to ${quotedRole}`,
         `grant select, insert on table public.prompt_optimizer_versions to ${quotedRole}`,
         `grant usage, select on all sequences in schema public to ${quotedRole}`,
+        `revoke all privileges on table ${[...CORPUS_CANDIDATE_PRIVATE_TABLES,...CORPUS_BACKUP_PRIVATE_TABLES].map(name=>'public.'+name).join(',')} from ${quotedRole}`,
+        `revoke all privileges on function ${[...CORPUS_CANDIDATE_READER_FUNCTIONS,...CORPUS_CANDIDATE_PRIVATE_HELPERS,...CORPUS_CANDIDATE_FILTER_FUNCTIONS,...CORPUS_QUERY_RESOURCE_FUNCTIONS,...CORPUS_BACKUP_FUNCTIONS,...CORPUS_BACKUP_PRIVATE_HELPERS].map(signature=>'public.'+signature).join(',')} from ${quotedRole}`,
       ]) {
         await safeQuery(
           client,
@@ -427,6 +651,109 @@ export async function grantApplicationRole(client, role) {
       }
     }
   );
+}
+
+/** Explicit operator provisioning; application and normal publisher grants stay separate. */
+export async function grantCorpusBuildOperatorRole(client, role) {
+  if (!SAFE_ROLE_IDENTIFIER.test(role || '')) {
+    throw new MigrationRunnerError('Corpus build operator role must be a valid PostgreSQL identifier.');
+  }
+  const quotedRole = `"${role}"`;
+  return withTransaction(client, 'Private corpus build role grants failed.', async () => {
+    const failureMessage = 'Private corpus build role grants failed.';
+    await safeQuery(client, `grant usage on schema public to ${quotedRole}`, [], failureMessage);
+    await safeQuery(
+      client,
+      `grant select on table public.knowledge_base_config_heads,public.knowledge_base_config_revisions to ${quotedRole}`,
+      [],
+      failureMessage
+    );
+    for (const signature of CORPUS_BUILD_FUNCTIONS) {
+      await safeQuery(client, `grant execute on function public.${signature} to ${quotedRole}`, [], failureMessage);
+    }
+    const result = await safeQuery(
+      client,
+      CORPUS_BUILD_OPERATOR_CAPABILITY_SQL,
+      [role, CORPUS_BUILD_FUNCTIONS.map(signature => 'public.' + signature),
+        CORPUS_BUILD_PRIVATE_HELPERS.map(signature => 'public.' + signature)],
+      'Private corpus build role admission failed.'
+    );
+    if (result.rows.length !== 1 || result.rows[0]?.ready !== true) {
+      throw new MigrationRunnerError('Private corpus build role capability is not isolated.');
+    }
+  });
+}
+
+/** Seal evidence uses an independent role, never the application or builder. */
+export async function grantCorpusTrustedSealCoordinatorRole(client, role) {
+  if (!SAFE_ROLE_IDENTIFIER.test(role || '')) throw new MigrationRunnerError('Corpus seal coordinator role must be a valid PostgreSQL identifier.');
+  const quotedRole=`"${role}"`;
+  return withTransaction(client,'Private corpus seal role grants failed.',async()=>{
+    await safeQuery(client,`grant usage on schema public to ${quotedRole}`,[],'Private corpus seal role grants failed.');
+    for(const signature of CORPUS_TRUSTED_SEAL_FUNCTIONS)await safeQuery(client,`grant execute on function public.${signature} to ${quotedRole}`,[],'Private corpus seal role grants failed.');
+    const result=await safeQuery(client,CORPUS_TRUSTED_SEAL_CAPABILITY_SQL,
+      [role,CORPUS_TRUSTED_SEAL_FUNCTIONS.map(s=>'public.'+s),CORPUS_TRUSTED_SEAL_ALL_PRIVATE_HELPERS.map(s=>'public.'+s)],
+      'Private corpus seal role admission failed.');
+    if(result.rows.length!==1||result.rows[0]?.ready!==true)throw new MigrationRunnerError('Private corpus seal coordinator capability is not isolated.');
+  });
+}
+
+async function grantPrivateCorpusRootRole(client,role,functions,label,capabilitySql=CORPUS_ROOT_CAPABILITY_SQL,helpers=CORPUS_ROOT_ALL_PRIVATE_HELPERS){
+  if(!SAFE_ROLE_IDENTIFIER.test(role||''))throw new MigrationRunnerError('Corpus '+label+' role must be a valid PostgreSQL identifier.');
+  const quotedRole=`"${role}"`,failure='Private corpus '+label+' role grants failed.';
+  return withTransaction(client,failure,async()=>{
+    await safeQuery(client,`grant usage on schema public to ${quotedRole}`,[],failure);
+    for(const signature of functions)await safeQuery(client,`grant execute on function public.${signature} to ${quotedRole}`,[],failure);
+    const result=await safeQuery(client,capabilitySql,
+      [role,functions.map(s=>'public.'+s),helpers.map(s=>'public.'+s)],'Private corpus '+label+' role admission failed.');
+    if(result.rows.length!==1||result.rows[0]?.ready!==true)throw new MigrationRunnerError('Private corpus '+label+' capability is not isolated.');
+  });
+}
+export function grantCorpusRootPublisherRole(client,role){return grantPrivateCorpusRootRole(client,role,CORPUS_ROOT_PUBLISHER_FUNCTIONS,'root publisher');}
+export function grantCorpusSharedReaderRole(client,role){return grantPrivateCorpusRootRole(client,role,CORPUS_SHARED_READER_FUNCTIONS,'shared reader');}
+export function grantCorpusCandidateReaderRole(client,role){return grantPrivateCorpusRootRole(client,role,CORPUS_CANDIDATE_READER_FUNCTIONS,'candidate reader',CORPUS_CANDIDATE_CAPABILITY_SQL,CORPUS_CANDIDATE_ALL_PRIVATE_HELPERS);}
+export function grantCorpusFilteredReaderRole(client,role){return grantPrivateCorpusRootRole(client,role,CORPUS_FILTERED_READER_FUNCTIONS,'filtered reader',CORPUS_FILTERED_READER_CAPABILITY_SQL,CORPUS_FILTERED_READER_ALL_PRIVATE_HELPERS);}
+export function grantCorpusQueryReaderRole(client,role){return grantPrivateCorpusRootRole(client,role,CORPUS_QUERY_READER_FUNCTIONS,'query reader',CORPUS_QUERY_READER_CAPABILITY_SQL,CORPUS_QUERY_READER_ALL_PRIVATE_HELPERS);}
+export function grantCorpusBackupRole(client,role){return grantPrivateCorpusRootRole(client,role,CORPUS_BACKUP_FUNCTIONS,'backup',CORPUS_BACKUP_CAPABILITY_SQL,CORPUS_BACKUP_ALL_PRIVATE_HELPERS);}
+
+/** Explicit opt-in least-privilege provisioning for 0055 connector sync/ACL, 0056 T13 quotas/ledger, and 0057 G2 source-only authority. */
+export async function grantConnectorSyncRole(client, role) {
+  if (!SAFE_ROLE_IDENTIFIER.test(role || '')) throw new MigrationRunnerError('Connector sync role must be a valid PostgreSQL identifier.');
+  const quotedRole = `"${role}"`;
+  await withTransaction(client, 'Connector sync role grants failed.', async () => {
+    for (const statement of [
+      `grant usage on schema public to ${quotedRole}`,
+      `revoke all privileges on table public.connector_source_acl_mappings, public.connector_sync_checkpoints, public.connector_sync_checkpoint_history from ${quotedRole}`,
+      `grant select, insert, update on table public.connector_source_acl_mappings, public.connector_sync_checkpoints to ${quotedRole}`,
+      `grant select, insert on table public.connector_sync_checkpoint_history to ${quotedRole}`,
+    ]) await safeQuery(client, statement, [], 'Connector sync role grants failed.');
+  });
+}
+
+export async function grantUsageQuotaRole(client, role) {
+  if (!SAFE_ROLE_IDENTIFIER.test(role || '')) throw new MigrationRunnerError('Usage quota role must be a valid PostgreSQL identifier.');
+  const quotedRole = `"${role}"`;
+  await withTransaction(client, 'Usage quota role grants failed.', async () => {
+    for (const statement of [
+      `grant usage on schema public to ${quotedRole}`,
+      `revoke all privileges on table public.workspace_usage_quotas, public.workspace_budget_reservations, public.workspace_usage_ledger from ${quotedRole}`,
+      `grant select, insert, update on table public.workspace_usage_quotas, public.workspace_budget_reservations to ${quotedRole}`,
+      `grant select, insert on table public.workspace_usage_ledger to ${quotedRole}`,
+    ]) await safeQuery(client, statement, [], 'Usage quota role grants failed.');
+  });
+}
+
+export async function grantSourceAuthorityRole(client, role) {
+  if (!SAFE_ROLE_IDENTIFIER.test(role || '')) throw new MigrationRunnerError('Source authority role must be a valid PostgreSQL identifier.');
+  const quotedRole = `"${role}"`;
+  await withTransaction(client, 'Source authority role grants failed.', async () => {
+    for (const statement of [
+      `grant usage on schema public to ${quotedRole}`,
+      `revoke all privileges on table public.source_corpus_epochs, public.source_catalog, public.source_versions, public.source_parsed_artifacts, public.source_change_events, public.source_route_dependencies, public.source_explorations, public.source_lifecycle_receipts from ${quotedRole}`,
+      `grant select, insert, update on table public.source_corpus_epochs, public.source_catalog, public.source_parsed_artifacts, public.source_route_dependencies, public.source_explorations to ${quotedRole}`,
+      `grant select, insert on table public.source_versions, public.source_change_events, public.source_lifecycle_receipts to ${quotedRole}`,
+    ]) await safeQuery(client, statement, [], 'Source authority role grants failed.');
+  });
 }
 
 export async function grantDirectReadonlyRole(client, role) {
@@ -441,6 +768,11 @@ export async function grantDirectReadonlyRole(client, role) {
     'PostgreSQL direct read-only role grants failed.',
     async () => {
       for (const statement of [
+        ...revokeAuthPrivileges(quotedRole),
+        ...revokeKnowledgeConfigPrivileges(quotedRole),
+        ...revokeIngestionPrivileges(quotedRole),
+        ...revokeRetrievalRecordPrivileges(quotedRole),
+        ...revokeCommercialExtensionsPrivileges(quotedRole),
         `revoke create on schema public from ${quotedRole}`,
         `revoke insert, update, delete, truncate, references, trigger on table
            ${DIRECT_READONLY_TABLE_LIST}

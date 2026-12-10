@@ -1,5 +1,7 @@
 'use client';
 
+import { ragAuthFetch as fetch } from '@/lib/security/auth-client';
+
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { formatDocumentChunkCounts, type DocumentChunkCounts } from '@/lib/documents/document-counts';
 

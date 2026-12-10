@@ -11,22 +11,27 @@ import ts from 'typescript';
 const require = createRequire(import.meta.url);
 const workspace = fs.realpathSync(path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..'));
 const sha = (value) => createHash('sha256').update(value).digest('hex');
+// This checks tracing correctness, not build latency. A Windows run reached
+// Compiled successfully before hitting 20s; allow a bounded later build stage.
+const compilerTimeoutMs = process.platform === 'win32' ? 60000 : 20000;
 
 // The JS NFT API does not reproduce this Turbopack path analysis. Exercise the
 // installed compiler and a positive control, not a mocked or alternate tracer.
-test('Turbopack scopes actual runtime storage without collecting private project or session assets', { timeout: 30000 }, (t) => {
+test('Turbopack scopes actual runtime storage without collecting private project or session assets', { timeout: compilerTimeoutMs + 10000 }, (t) => {
   const fixture = fs.realpathSync(fs.mkdtempSync(path.join(workspace, '.tmp-session-trace-')));
   const marker = 'synthetic-session-tracing-repro-v1';
   const markerPath = path.join(fixture, '.fixture-owner');
   fs.writeFileSync(markerPath, marker);
-  t.after(() => {
+  t.after(async () => {
     assert.equal(fs.lstatSync(fixture).isSymbolicLink(), false);
     const resolved = fs.realpathSync(fixture);
     assert.equal(path.dirname(resolved), workspace);
     assert.ok(path.basename(resolved).startsWith('.tmp-session-trace-'));
     assert.equal(fs.readFileSync(markerPath, 'utf8'), marker);
     // Only this new, owned synthetic project is removed, never workspace data.
-    fs.rmSync(resolved, { recursive: true, force: true });
+    // Node's async rimraf repairs Windows EPERM and lets pending handles drain;
+    // the native synchronous remover can fail before its retries help.
+    await fs.promises.rm(resolved, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   });
   const write = (relative, content) => {
     const filename = path.resolve(fixture, relative);
@@ -188,8 +193,9 @@ export async function GET() {
   }
   return Response.json({ values });
 }\n`);
+  const buildStartedAt = performance.now();
   const build = spawnSync(process.execPath, [require.resolve('next/dist/bin/next'), 'build', fixture], {
-    cwd: fixture, encoding: 'utf8', windowsHide: true, timeout: 20000, maxBuffer: 16 * 1024 * 1024,
+    cwd: fixture, encoding: 'utf8', windowsHide: true, timeout: compilerTimeoutMs, maxBuffer: 16 * 1024 * 1024,
     env: {
       ...process.env, DATABASE_URL: '', POSTGRES_URL: '', RAG_RELEASE_DIR: '', NEXT_TELEMETRY_DISABLED: '1',
       LANGSMITH_TRACING: 'false', LANGCHAIN_TRACING_V2: 'false', COREPACK_ENABLE_NETWORK: '0',
@@ -197,10 +203,10 @@ export async function GET() {
   });
   t.diagnostic(JSON.stringify({
     sourceSha: sha(source), entitySourceSha: sha(entitySource), postgresSourceSha: sha(postgresSource), cacheSourceSha: sha(cacheSource), buildStatus: build.status, buildError: build.error?.code ?? null,
-    childPid: build.pid ?? null, nextStageSeen: (build.stdout ?? '').includes('Next.js'), compiledStageSeen: (build.stdout ?? '').includes('Compiled successfully'),
+    childPid: build.pid ?? null, buildElapsedMs: performance.now() - buildStartedAt, compilerTimeoutMs, nextStageSeen: (build.stdout ?? '').includes('Next.js'), compiledStageSeen: (build.stdout ?? '').includes('Compiled successfully'),
     stdoutSha: sha(build.stdout ?? ''), stderrSha: sha(build.stderr ?? ''),
   }));
-  assert.equal(build.error, undefined, 'synthetic compiler must finish within its existing local budget');
+  assert.equal(build.error, undefined, 'synthetic compiler must finish within its bounded platform budget');
   assert.equal(build.status, 0, 'synthetic compiler must finish before inspecting NFT results');
   const traced = (route) => {
     const filename = path.join(fixture, '.build/server/app/api', route, 'route.js.nft.json');

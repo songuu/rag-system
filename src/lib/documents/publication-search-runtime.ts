@@ -11,7 +11,17 @@ import { resolvePublicationEmbedding } from './publication-embedding';
 import { retrievePublicationCorpus } from './publication-retrieval';
 import { createPublicationReaderClientCache, type PublicationReaderClientLease } from './publication-reader-client-cache';
 import { settlePublicationReads } from './publication-parallel-reads';
-import type { PublicationView } from './publication-view';
+import { assertPublicationViewCurrent, readPublicationChunk, type PublicationView } from './publication-view';
+import { parsePublicationRetrievalPolicy, resolvePublicationRetrievalPolicy, PublicationRetrievalPolicyError, PublicationLexicalProfileUnavailableError, type PublicationRetrievalPolicy } from './publication-retrieval-policy';
+import { resolveKnowledgeConfig, knowledgeConfigIdentity, assertKnowledgeConfigEmbedding, type ResolvedKnowledgeConfig } from '../knowledge/config-resolver';
+import { KnowledgeConfigError } from '../knowledge/config-store';
+import { RequestValidationError } from '../security/request-validation';
+import {resolvePublicationMetadataFilter,publicationMetadataFilterDigest} from './publication-metadata-filter';
+import { deduplicateParentEvidence } from './parent-evidence';
+import { resolvePublicationReranker, rerankPublicationEvidence, PUBLICATION_RERANK_LIMITS, type PublicationRerankDiagnostics } from './publication-rerank';
+import { createPublicationCandidateStage, createPublicationSelectionStage, type PublicationCandidateStage } from './publication-candidate-stages';
+import type { RagSecurityContext } from '../security/request-context';
+import { isCorpusQueryCanaryEnabled, searchCorpusDocuments, type IssuedCorpusAnswerAuthority } from './corpus-query-runtime';
 
 export class PublicationSearchUnavailableError extends Error {
   readonly status = 503;
@@ -97,19 +107,37 @@ export function resolvePublicationReaderConfig(env: NodeJS.ProcessEnv = process.
     milvusUsername, milvusPassword };
 }
 
-type PublicationSearchInput = DocumentSearchRequest & { scope: RagRetrievalScope; signal?: AbortSignal };
-type PublicationSearchResult = { evidence: RagEvidence[]; diagnostics: {
+export type PublicationSearchObservation =
+  | { kind: 'embedding'; executed: boolean }
+  | { kind: 'interruption'; reason: 'cancelled' | 'timed-out' }
+  | { kind: 'stage'; name: PublicationCandidateStage['stage']; state: PublicationCandidateStage['status'];
+      elapsedMs: number | null; inputCount: number | null; outputCount: number | null };
+export type PublicationSearchRuntimeInput = DocumentSearchRequest & { scope: RagRetrievalScope; signal?: AbortSignal; knowledgeConfig?: ResolvedKnowledgeConfig; security?: RagSecurityContext;
+  onObservation?: (observation: PublicationSearchObservation) => void };
+export type PublicationSearchResult = { evidence: RagEvidence[]; diagnostics: {
     status: 'published-view'; mode: 'unified'; viewDigest: string; denseCandidateCount: number; lexicalCandidateCount: number;
+    retrievalPolicy?: PublicationRetrievalPolicy; policyDigest?: string;
+    knowledgeConfig: ReturnType<typeof knowledgeConfigIdentity>;
+    metadataFilterDigest?:string;metadataFilterCount?:number;
+    embeddingExecuted?:boolean;
+    rerank?: PublicationRerankDiagnostics;
+    candidateStages?: PublicationCandidateStage[];
+    corpus?: { profile:'corpus-query/v1';rootDigest:string;resourceVectorDigest:string;recipeDigest:string;
+      onlineActivationAllowed:false;physicalDeletionAuthorized:false;productionAuthorized:false };
   } };
+export type PublicationAnswerRetrieval = { view:PublicationView; result:PublicationSearchResult }
+  | { corpus:IssuedCorpusAnswerAuthority; result:PublicationSearchResult };
 
-export function searchPublishedDocuments(input: PublicationSearchInput,
+export function searchPublishedDocuments(input: PublicationSearchRuntimeInput,
   env: NodeJS.ProcessEnv = process.env): Promise<PublicationSearchResult> {
+  if (isCorpusQueryCanaryEnabled(env)) return searchCorpusDocuments(input, env).then(value => value.result);
   return executePublicationSearch(input, env);
 }
 
 /** Server-only answer context; never spread this view into an HTTP response. */
-export async function searchPublishedDocumentsForAnswer(input: PublicationSearchInput,
-  env: NodeJS.ProcessEnv = process.env): Promise<{ view: PublicationView; result: PublicationSearchResult }> {
+export async function searchPublishedDocumentsForAnswer(input: PublicationSearchRuntimeInput,
+  env: NodeJS.ProcessEnv = process.env): Promise<PublicationAnswerRetrieval> {
+  if (isCorpusQueryCanaryEnabled(env)) return searchCorpusDocuments(input, env);
   let issuedView: PublicationView | undefined;
   const result = await executePublicationSearch(input, env, view => {
     if (issuedView) throw new Error('Publication search issued more than one initial view.');
@@ -121,17 +149,47 @@ export async function searchPublishedDocumentsForAnswer(input: PublicationSearch
   return { view: issuedView, result };
 }
 
-async function executePublicationSearch(input: PublicationSearchInput, env: NodeJS.ProcessEnv,
+async function executePublicationSearch(input: PublicationSearchRuntimeInput, env: NodeJS.ProcessEnv,
   onIssuedView?: (view: PublicationView) => void): Promise<PublicationSearchResult> {
+  let observationOpen = true;
+  const observe = (value: PublicationSearchObservation) => {
+    if (observationOpen) { try { input.onObservation?.(value); } catch { /* Optional metadata must not alter search. */ } }
+  };
+  observe({ kind: 'embedding', executed: false });
+  if (input.signal?.aborted) { observe({ kind: 'interruption', reason: 'cancelled' }); observationOpen = false; }
   input.signal?.throwIfAborted();
   let lease: PublicationReaderClientLease<ReaderClients> | undefined;
   let phase = 'configuration';
-  const signal = AbortSignal.any([AbortSignal.timeout(30_000), ...(input.signal ? [input.signal] : [])]);
+  const timeout = AbortSignal.timeout(30_000);
+  const signal = AbortSignal.any([timeout, ...(input.signal ? [input.signal] : [])]);
+  const interrupted = () => observe({ kind: 'interruption', reason: input.signal?.aborted ? 'cancelled' : 'timed-out' });
+  signal.addEventListener('abort', interrupted, { once: true });
   const work = (async () => {
     try {
     const config = resolvePublicationReaderConfig(env);
     const pg = getPostgresClient();
     if (!pg) throw new Error('Publication authority is unavailable.');
+    const knowledgeConfig = input.knowledgeConfig ?? await resolveKnowledgeConfig(input.scope, { client: pg, env });
+    if (knowledgeConfig.scope.tenantId !== input.scope.tenantId || knowledgeConfig.scope.corpusId !== input.scope.corpusId) {
+      throw new KnowledgeConfigError('KNOWLEDGE_CONFIG_INVALID');
+    }
+    const active = knowledgeConfig.source === 'active' ? knowledgeConfig.config : null;
+    const topK = active?.retrieval.topK ?? input.topK;
+    const retrievalPolicy = active?.retrieval.policy ?? (input.retrievalPolicy === undefined ? resolvePublicationRetrievalPolicy(env, topK)
+      : parsePublicationRetrievalPolicy(input.retrievalPolicy, topK));
+    if (active && input.retrievalPolicy !== undefined
+      && JSON.stringify(parsePublicationRetrievalPolicy(input.retrievalPolicy, topK)) !== JSON.stringify(retrievalPolicy)) {
+      throw new KnowledgeConfigError('KNOWLEDGE_CONFIG_UNSUPPORTED');
+    }
+    const metadataFields=active?.metadata.fields??[];
+    const metadataFilter=resolvePublicationMetadataFilter(active?.metadata.filter??[],input.metadataFilter??[],metadataFields);
+    const reranker = active ? resolvePublicationReranker(active.retrieval.rerank, env) : undefined;
+    if (retrievalPolicy?.threshold?.stage === 'rerank' && !reranker) throw new PublicationRetrievalPolicyError();
+    const rankingLimit = reranker && retrievalPolicy ? Math.min(PUBLICATION_RERANK_LIMITS.candidates,
+      Math.max(topK, retrievalPolicy.denseCandidateK, retrievalPolicy.lexicalCandidateK)) : undefined;
+    const effectiveInput = { ...input, topK, strategy: active?.retrieval.strategy ?? input.strategy,
+      ...(metadataFilter.length?{metadataFilter,metadataFields}:{}) };
+    signal.throwIfAborted();
     phase = 'database-capability';
     await assertPublicationReaderPostgresCapability(pg);
     signal.throwIfAborted();
@@ -154,18 +212,55 @@ async function executePublicationSearch(input: PublicationSearchInput, env: Node
       || milvusProbe.status?.error_code !== 'Success') throw new Error('Publication reader capability is unavailable.');
     signal.throwIfAborted();
     phase = 'published-view-retrieval';
-    const observed = await retrievePublicationCorpus({ ...input, signal, pg,
+    let issuedView: PublicationView | undefined;
+    const observed = await retrievePublicationCorpus({ ...effectiveInput, ...(retrievalPolicy ? { retrievalPolicy } : {}),
+      ...(rankingLimit ? { rankingLimit } : {}), signal, pg,
       elasticsearch: es as unknown as Parameters<typeof retrievePublicationCorpus>[0]['elasticsearch'], milvus,
       embedding: async (published, query, requestedSignal) => {
+        assertKnowledgeConfigEmbedding(knowledgeConfig, [published]);
         const session = await resolvePublicationEmbedding({ model: published.model, revision: published.revision,
-          dimension: published.dimension, signal: requestedSignal, scope: input.scope });
+          dimension: published.dimension, signal: requestedSignal, scope: input.scope,
+          ...(knowledgeConfig.source === 'active' ? { authorizeConfiguredSource: true as const } : {}) });
         if (JSON.stringify(session.config) !== JSON.stringify(published)) throw new Error('Published embedding identity differs.');
-        return session.embedQuery(query, requestedSignal);
-      } }, onIssuedView);
+        return session.embedQuery(query, requestedSignal, () => observe({ kind: 'embedding', executed: true }));
+      } }, view => {
+        // Check the authoritative view before the retriever creates query vectors.
+        assertKnowledgeConfigEmbedding(knowledgeConfig, view.documents.map(document => document.embedding));
+        if (issuedView) throw new Error('Publication search issued more than one initial view.');
+        issuedView = view;
+        onIssuedView?.(view);
+      });
     signal.throwIfAborted();
     phase = 'evidence';
-    const evidence = presentPublishedEvidence(input.scope, observed);
+    const presented = presentPublishedEvidence(input.scope, observed);
+    const hydrated = await hydrateDuplicateDenseEvidence(presented, observed, issuedView, input.scope, pg, signal);
+    let evidence = deduplicateParentEvidence(hydrated);
+    const candidateStages = observed.candidateStages ? [...observed.candidateStages, createPublicationSelectionStage('parent-dedup', hydrated, evidence)] : undefined;
+    let rerank: PublicationRerankDiagnostics | undefined;
+    if (reranker) {
+      phase = 'rerank';
+      if (!issuedView || issuedView.digest !== observed.viewDigest) throw new Error('Publication rerank view is unavailable.');
+      await assertPublicationViewCurrent(issuedView, input.scope, pg);
+      signal.throwIfAborted();
+      const result = await rerankPublicationEvidence(evidence, input.query, topK, reranker, { signal,
+        ...(retrievalPolicy?.threshold?.stage === 'rerank' ? { minimumScore: retrievalPolicy.threshold.value } : {}) });
+      signal.throwIfAborted();
+      await assertPublicationViewCurrent(issuedView, input.scope, pg);
+      signal.throwIfAborted();
+      evidence = result.evidence;
+      rerank = result.diagnostics;
+      candidateStages?.push(result.candidateStage);
+    } else {
+      candidateStages?.push(createPublicationCandidateStage('rerank', 'disabled', 'provider-relevance', []));
+    }
+    for (const stage of candidateStages ?? []) observe({ kind: 'stage', name: stage.stage, state: stage.status,
+      elapsedMs: null, inputCount: stage.totalCount, outputCount: stage.retainedCount });
     return { evidence, diagnostics: { status: 'published-view' as const, mode: 'unified' as const, viewDigest: observed.viewDigest,
+      knowledgeConfig: knowledgeConfigIdentity(knowledgeConfig),
+      ...(rerank ? { rerank } : {}),
+      ...(candidateStages ? { candidateStages } : {}),
+      ...(metadataFilter.length?{metadataFilterDigest:publicationMetadataFilterDigest(metadataFilter,metadataFields),metadataFilterCount:metadataFilter.length}:{}),
+      ...(retrievalPolicy ? { retrievalPolicy, policyDigest: 'sha256:' + createHash('sha256').update(JSON.stringify(['publication-retrieval/v1',retrievalPolicy])).digest('hex') } : {}),
       denseCandidateCount: observed.documents.reduce((sum, item) => sum + item.dense.length, 0),
       lexicalCandidateCount: observed.documents.reduce((sum, item) => sum + item.lexical.length, 0) } };
     } catch (error) { lease?.invalidate(); throw error; }
@@ -176,7 +271,9 @@ async function executePublicationSearch(input: PublicationSearchInput, env: Node
     }
   })();
   try { return await abortable(work, signal); }
-  catch (error) { lease?.invalidate(); throw new PublicationSearchUnavailableError(error, phase); }
+  catch (error) { lease?.invalidate(); if (error instanceof PublicationRetrievalPolicyError || error instanceof PublicationLexicalProfileUnavailableError || error instanceof KnowledgeConfigError || error instanceof RequestValidationError) throw error;
+    throw new PublicationSearchUnavailableError(error, phase); }
+  finally { observationOpen = false; signal.removeEventListener('abort', interrupted); }
 }
 
 function readerOnlyPrivileges(value: unknown): boolean {
@@ -205,13 +302,71 @@ function presentPublishedEvidence(scope: RagRetrievalScope, result: Awaited<Retu
       || !scope.allowedTrustLevels.includes(trust as RagTrustLevel)) throw new Error('Ranked publication evidence is unavailable.');
     const chunkIndex = Number(row.chunk_index ?? record(lexical?.metadata).chunkIndex);
     const source = lexical?.source ?? document.sources.find(item => item.chunkId === rank.chunkId)?.source ?? document.originalName ?? document.documentId;
+    const metadata = { ...(lexical?.metadata ?? {}) };
+    delete metadata.retrievalStages;
     return { id: rank.chunkId, tenantId: scope.tenantId, corpusId: scope.corpusId, documentId: rank.documentId,
       documentVersion: version, content, source, ...(lexical?.page == null ? {} : { page: lexical.page }),
       trustLevel: trust as RagTrustLevel, laneId: 'document-search', retrievalScore: rank.score,
-      metadata: { ...(lexical?.metadata ?? {}), ...(Number.isSafeInteger(chunkIndex) && chunkIndex >= 0 ? { chunkIndex } : {}),
-        publicationGeneration: rank.generation, denseMatch: Boolean(dense), lexicalMatch: Boolean(lexical) } };
+      metadata: { ...metadata, ...(Number.isSafeInteger(chunkIndex) && chunkIndex >= 0 ? { chunkIndex } : {}),
+        publicationGeneration: rank.generation, denseMatch: rank.stages ? rank.denseRank !== undefined : Boolean(dense),
+        lexicalMatch: rank.stages ? rank.lexicalRank !== undefined : Boolean(lexical), ...(rank.stages ? {retrievalStages:rank.stages} : {}) } };
   });
 }
+
+/** Milvus returns parent bodies but no metadata. Only repeated ranked bodies
+ * need an on-demand, manifest-verified read to establish their parent identity. */
+async function hydrateDuplicateDenseEvidence(evidence: RagEvidence[],
+  result: Awaited<ReturnType<typeof retrievePublicationCorpus>>, view: PublicationView | undefined,
+  scope: RagRetrievalScope, client: Parameters<typeof readPublicationChunk>[4], signal: AbortSignal): Promise<RagEvidence[]> {
+  const groups = new Map<string, number[]>();
+  for (let index = 0; index < evidence.length; index++) {
+    const item = evidence[index];
+    const key = JSON.stringify([item.documentId, item.documentVersion, item.metadata?.publicationGeneration,
+      item.trustLevel, createHash('sha256').update(item.content, 'utf8').digest('hex')]);
+    const group = groups.get(key) ?? [];
+    group.push(index);
+    groups.set(key, group);
+  }
+  const candidates = [...groups.values()].filter(group => group.length > 1).flat().filter(index => {
+    const rank = result.ranking[index];
+    const document = result.documents.find(item => item.documentId === rank.documentId && item.generation === rank.generation);
+    const lexical = document?.lexical.find(item => item.document.chunk_id === rank.chunkId)?.document;
+    return !lexical || !lexical.metadata || typeof lexical.metadata !== 'object' || Array.isArray(lexical.metadata);
+  }).sort((left, right) => left - right);
+  if (!candidates.length) return evidence;
+  if (candidates.length > 50 || !view || view.digest !== result.viewDigest) {
+    throw new Error('Publication parent metadata exceeds its read budget or has no matching issued view.');
+  }
+  // Resolve all identities before starting any IO. Provider rows cannot choose
+  // a different document, generation, version or chunk index for hydration.
+  const selected = candidates.map(index => {
+    const item = evidence[index], rank = result.ranking[index];
+    const document = view.documents.find(entry => entry.documentId === rank.documentId && entry.generation === rank.generation
+      && entry.contentVersion === item.documentVersion);
+    const chunk = document?.sourceChunks.find(entry => entry.id === rank.chunkId);
+    if (!chunk || !Number.isSafeInteger(chunk.chunkIndex) || chunk.chunkIndex < 0
+      || item.metadata?.chunkIndex !== undefined && item.metadata.chunkIndex !== chunk.chunkIndex) {
+      throw new Error('Publication parent metadata has no matching issued chunk.');
+    }
+    return { index, documentId: rank.documentId, chunkIndex: chunk.chunkIndex };
+  });
+  const hydrated = [...evidence];
+  for (const candidate of selected) {
+    signal.throwIfAborted();
+    const verified = await readPublicationChunk(view, candidate.documentId, candidate.chunkIndex, scope, client);
+    signal.throwIfAborted();
+    const item = evidence[candidate.index];
+    if (verified.content !== item.content) throw new Error('Publication parent metadata body differs from ranked evidence.');
+    const metadata = { ...verified.metadata };
+    delete metadata.retrievalStages;
+    hydrated[candidate.index] = { ...item, metadata: { ...metadata, ...item.metadata, chunkIndex: candidate.chunkIndex } };
+  }
+  signal.throwIfAborted();
+  await assertPublicationViewCurrent(view, scope, client);
+  signal.throwIfAborted();
+  return hydrated;
+}
+
 function record(value: unknown): Record<string, unknown> {
   return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {};
 }

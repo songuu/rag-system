@@ -616,7 +616,7 @@ test('hard-crash publication boundaries reconcile reservations exactly once', as
   }
 });
 
-test('new-scope creation crashes release scope quota and keep orphan journals fail-closed', async () => {
+test('new-scope creation crashes release scope quota and keep orphan journals fail-closed', async t => {
   for (const [index, crashPhase] of [
     'reservation-journal-written',
     'root-reserved',
@@ -676,10 +676,29 @@ test('new-scope creation crashes release scope quota and keep orphan journals fa
           ...options,
           processEpoch: 'orphan-prepared-root-rebuild',
         });
-        assert.equal((await recovering.recoverLedgerBatch()).complete, false);
+        // A batch can exhaust its time budget before its shard limit. Force
+        // that boundary so this check stays valid under full-suite load.
+        let recoveryTime = Date.now();
+        const clock = t.mock.method(Date, 'now', () => (recoveryTime += 10));
+        try {
+          for (let batch = 0; batch < 2; batch += 1) {
+            const partial = await recovering.recoverLedgerBatch();
+            assert.equal(partial.complete, false);
+            assert.ok(partial.shardsScanned < options.control.recoveryMaxShardsPerBatch);
+          }
+        } finally {
+          clock.mock.restore();
+        }
         await assert.rejects(
-          recovering.recoverLedgerBatch(),
-          /requires explicit recovery of a damaged scope ledger/
+          async () => {
+            for (let batch = 0; batch < 768; batch += 1) {
+              const partial = await recovering.recoverLedgerBatch();
+              assert.equal(partial.complete, false, 'recovery must reject the orphan journal before completion');
+            }
+            assert.fail('bounded recovery never reached the orphan journal');
+          },
+          error => error?.code === 'PDF_ASSET_RECOVERY_REQUIRED'
+            && /requires explicit recovery of a damaged scope ledger/.test(error.message)
         );
       }
     } finally {
@@ -963,10 +982,26 @@ test('missing root and scope ledgers fence first writes across recovery batches'
   }
 });
 
-test('root and scope recovery share one lock so a stale scope clone cannot clear its fence', async () => {
+test('root and scope recovery share one lock so a stale scope clone cannot clear its fence', { timeout: 15_000 }, async () => {
   const directory = await mkdtemp(path.join(tmpdir(), 'rag-e6-pdf-recovery-lock-'));
   const limits = { maxRootAssetCount: 1, maxScopeAssetCount: 1 };
   const scope = { tenantId: 'tenant-a', corpusId: 'corpus-a' };
+  const waitForRecovery = async (promise, operation) => {
+    let timer;
+    try {
+      return await Promise.race([
+        promise,
+        new Promise((_, reject) => {
+          timer = setTimeout(() => reject(new Error(`Timed out waiting for ${operation}.`)), 5_000);
+        }),
+      ]);
+    } finally {
+      clearTimeout(timer);
+    }
+  };
+  let releaseRootScopeEntry;
+  let rootBatchPromise;
+  let scopeBatchPromise;
   try {
     const seed = new FilePdfAssetStore(directory, { limits });
     await seed.put(createPublication({ documentId: 'recovery-lock-seed' }));
@@ -981,23 +1016,8 @@ test('root and scope recovery share one lock so a stale scope clone cannot clear
       control: { recoveryMaxShardsPerBatch: 256 },
       processEpoch: 'scope-lock-recovery',
     });
-    const rootRecoveryFile = path.join(
-      directory,
-      '.control',
-      'recovery',
-      'root.json'
-    );
-    let reachedScopes = false;
-    for (let batch = 0; batch < 10 && !reachedScopes; batch += 1) {
-      await rootRecovery.recoverLedgerBatch();
-      const cursor = JSON.parse(await readFile(rootRecoveryFile, 'utf8'));
-      reachedScopes = cursor.phase === 'scopes';
-    }
-    assert.equal(reachedScopes, true);
-
     const originalRootScopeEntry =
       rootRecovery.reconcileRecoveryScopeEntry.bind(rootRecovery);
-    let releaseRootScopeEntry;
     const rootScopeEntryGate = new Promise(resolve => {
       releaseRootScopeEntry = resolve;
     });
@@ -1019,28 +1039,58 @@ test('root and scope recovery share one lock so a stale scope clone cannot clear
       return originalScopePrepare(...args);
     };
 
-    const rootBatchPromise = rootRecovery.recoverLedgerBatch();
-    await rootScopeEntryStarted;
-    const scopeBatchPromise = scopeRecovery.recoverLedgerBatch(scope);
+    // The scopes phase can already be past the seeded entry when a batch yields.
+    // Install the hook first and wait for the entry itself while driving batches.
+    let reachedScopeEntry = false;
+    for (let batch = 0; batch < 64 && !reachedScopeEntry; batch += 1) {
+      rootBatchPromise = rootRecovery.recoverLedgerBatch();
+      const next = await waitForRecovery(Promise.race([
+        rootBatchPromise.then(result => ({ kind: 'batch', result })),
+        rootScopeEntryStarted.then(() => ({ kind: 'entry' })),
+      ]), 'root recovery to reach the seeded scope entry');
+      reachedScopeEntry = next.kind === 'entry';
+      if (!reachedScopeEntry) {
+        assert.equal(next.result.complete, false, 'root recovery must visit the seeded scope entry');
+      }
+    }
+    assert.equal(reachedScopeEntry, true, 'root recovery must reach the seeded scope entry within 64 batches');
+
+    scopeBatchPromise = scopeRecovery.recoverLedgerBatch(scope);
     await new Promise(resolve => setImmediate(resolve));
     assert.equal(scopePrepareEntered, false);
 
     releaseRootScopeEntry();
-    assert.equal((await rootBatchPromise).complete, true);
-    const firstScopeBatch = await scopeBatchPromise;
+    const rootBatch = await waitForRecovery(rootBatchPromise, 'root recovery to release the shared lock');
+    const firstScopeBatch = await waitForRecovery(scopeBatchPromise, 'scope recovery to acquire the shared lock');
     assert.equal(scopePrepareEntered, true);
     assert.equal(firstScopeBatch.complete, false);
 
     let scopeComplete = false;
-    for (let batch = 0; batch < 10 && !scopeComplete; batch += 1) {
-      scopeComplete = (await scopeRecovery.recoverLedgerBatch(scope)).complete;
+    for (let batch = 0; batch < 64 && !scopeComplete; batch += 1) {
+      scopeComplete = (await waitForRecovery(
+        scopeRecovery.recoverLedgerBatch(scope), 'scope recovery batch to finish'
+      )).complete;
     }
     assert.equal(scopeComplete, true);
+
+    // Pausing the hook can exhaust this batch's time budget under suite load.
+    let rootComplete = rootBatch.complete;
+    for (let batch = 0; batch < 64 && !rootComplete; batch += 1) {
+      rootComplete = (await waitForRecovery(
+        rootRecovery.recoverLedgerBatch(), 'root recovery batch to finish'
+      )).complete;
+    }
+    assert.equal(rootComplete, true);
     await assert.rejects(
       scopeRecovery.put(createPublication({ documentId: 'recovery-lock-overflow' })),
       error => error?.code === 'PDF_ASSET_CAPACITY'
     );
   } finally {
+    releaseRootScopeEntry?.();
+    await waitForRecovery(
+      Promise.allSettled([rootBatchPromise, scopeBatchPromise].filter(Boolean)),
+      'recovery batches to settle after releasing the scope hook'
+    );
     await rm(directory, { recursive: true, force: true });
   }
 });

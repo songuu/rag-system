@@ -1,7 +1,8 @@
 import { createHash, randomUUID } from 'node:crypto';
 import type { Dirent } from 'node:fs';
-import { link, mkdir, open, readdir, rename, rmdir, unlink } from 'node:fs/promises';
+import { link, mkdir, open, readdir, rmdir, unlink } from 'node:fs/promises';
 import path from 'node:path';
+import { renameDurableFile } from './atomic-file-rename';
 import {
   assertDurableWorkflowSerializable,
   assertDurableGenerationId,
@@ -304,7 +305,8 @@ export class FileDurableCheckpointStore implements DurableCheckpointStore {
     ),
     options: FileDurableCheckpointStoreOptions = {}
   ) {
-    this.rootDir = path.resolve(rootDir);
+    // Runtime storage must not make the compiler package neighboring workspace data.
+    this.rootDir = path.resolve(/*turbopackIgnore: true*/ rootDir);
     this.providerId = assertSafeProviderId(
       options.providerId ?? 'file-durable-checkpoint-store'
     );
@@ -666,11 +668,18 @@ export class FileDurableCheckpointStore implements DurableCheckpointStore {
         }
       } catch (error) {
         if (current?.state === 'pending' && current.generationId === generationId) {
-          await this.cleanupUnpublishedPendingGeneration(
-            checkpointKey,
-            current,
-            true
-          );
+          try {
+            await this.cleanupUnpublishedPendingGeneration(
+              checkpointKey,
+              current,
+              true
+            );
+          } catch (cleanupError) {
+            throw checkpointIntegrity(
+              'Failed durable checkpoint reservation could not be reconciled.',
+              new AggregateError([error, cleanupError], 'Reservation creation and recovery both failed.')
+            );
+          }
         }
         throw error;
       }
@@ -3942,7 +3951,7 @@ async function replaceBytesAtomically(
     await handle.sync();
     await handle.close();
     handle = undefined;
-    await rename(temporary, file);
+    await renameDurableFile(temporary, file);
   } finally {
     if (handle) {
       try {

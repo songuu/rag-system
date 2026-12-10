@@ -8,6 +8,111 @@ const { executeAskRequest } = await import('./request-execution.ts');
 const { observeAskStage, readAskProviderUsage, observeProviderInvocation } = await import('./provider-usage-observer.ts');
 const observer = await import('./provider-usage-observer.ts');
 
+test('JSON publishes one content-free authoritative terminal without consuming its response', async () => {
+  for (const [status, terminal] of [[200, 'succeeded'], [409, 'failed'], [499, 'cancelled'], [504, 'timed-out']]) {
+    const observed = [];
+    const response = await executeAskRequest(new Request('http://local'), { requestId: 'terminal',
+      onTerminal: value => observed.push(value), execute: async () => Response.json({ secret: 'PRIVATE_BODY' }, { status }),
+    });
+    assert.deepEqual(observed, [{ terminal }]);
+    assert.equal(Object.isFrozen(observed[0]), true);
+    assert.deepEqual(await response.json(), { secret: 'PRIVATE_BODY' });
+  }
+});
+
+test('SSE statuses and drafts do not seal before the final response is parsed', async () => {
+  const observed = [];
+  let finish;
+  const ready = new Promise(resolve => { finish = resolve; });
+  const response = await executeAskRequest(new Request('http://local', { headers: { accept: 'text/event-stream' } }), {
+    requestId: 'terminal-stream', onTerminal: value => observed.push(value),
+    execute: () => observer.withAskAnswerStreamingEnabled(async () => {
+      observer.emitAskAnswerDelta('PRIVATE_DRAFT');
+      await ready;
+      return Response.json({ success: true, answer: 'PRIVATE_ANSWER' });
+    }),
+  });
+  const reader = response.body.getReader();
+  assert.match(new TextDecoder().decode((await reader.read()).value), /event: status/);
+  assert.deepEqual(observed, []);
+  finish();
+  let text = '';
+  for (;;) { const part = await reader.read(); if (part.done) break; text += new TextDecoder().decode(part.value); }
+  assert.match(text, /event: result/);
+  assert.deepEqual(observed, [{ terminal: 'succeeded' }]);
+  assert.doesNotMatch(JSON.stringify(observed), /PRIVATE|requestId|status|body/);
+});
+
+test('SSE invalid terminal JSON records failure and preserves the existing safe error event', async () => {
+  const observed = [];
+  const response = await executeAskRequest(new Request('http://local', { headers: { accept: 'text/event-stream' } }), {
+    requestId: 'terminal-invalid', onTerminal: value => observed.push(value),
+    execute: async () => new Response('PRIVATE_INVALID_JSON'),
+  });
+  const text = await response.text();
+  assert.match(text, /ASK_RESPONSE_INVALID/);
+  assert.doesNotMatch(text, /PRIVATE_INVALID_JSON/);
+  assert.deepEqual(observed, [{ terminal: 'failed' }]);
+});
+
+test('a disconnected SSE seals cancellation immediately and late success cannot publish a second terminal', async () => {
+  const observed = [];
+  let finish, completed;
+  const ready = new Promise(resolve => { finish = resolve; });
+  const done = new Promise(resolve => { completed = resolve; });
+  const response = await executeAskRequest(new Request('http://local', { headers: { accept: 'text/event-stream' } }), {
+    requestId: 'terminal-disconnect', onTerminal: value => observed.push(value), execute: async () => {
+      await ready;
+      completed();
+      return Response.json({ success: true, answer: 'PRIVATE_LATE' });
+    },
+  });
+  await response.body.cancel();
+  assert.deepEqual(observed, [{ terminal: 'cancelled' }]);
+  finish();
+  await done;
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(observed, [{ terminal: 'cancelled' }]);
+});
+
+test('deadline and executor failure each produce one final scalar notification', async () => {
+  for (const deadline of [false, true]) {
+    const observed = [];
+    const response = await executeAskRequest(new Request('http://local'), { requestId: 'terminal-failed', budgetMs: 15,
+      onTerminal: value => observed.push(value), execute: async () => {
+        if (deadline) return new Promise(() => {});
+        throw new Error('PRIVATE_FAILURE');
+      },
+    });
+    assert.equal(response.status, deadline ? 504 : 500);
+    assert.deepEqual(observed, [{ terminal: deadline ? 'timed-out' : 'failed' }]);
+  }
+});
+
+test('a failing terminal observer cannot alter JSON or SSE response facts or replay execution', async () => {
+  for (const stream of [false, true]) {
+    let invocations = 0, notifications = 0;
+    const response = await executeAskRequest(new Request('http://local', { headers: stream ? { accept: 'text/event-stream' } : {} }), {
+      requestId: 'terminal-observer', onTerminal() { notifications++; throw new Error('PRIVATE_RECORD_FAILURE'); },
+      execute: async () => { invocations++; return Response.json({ success: true, answer: 'answer' }); },
+    });
+    const text = await response.text();
+    assert.match(text, /answer/);
+    assert.doesNotMatch(text, /PRIVATE_RECORD_FAILURE|ASK_RESPONSE_INVALID/);
+    assert.equal(invocations, 1); assert.equal(notifications, 1);
+  }
+});
+
+test('an unexpected outer response failure settles the observer while preserving the original rejection', async () => {
+  const observed = [];
+  await assert.rejects(executeAskRequest(new Request('http://local'), {
+    requestId: 'terminal-outer-failure', onTerminal: value => observed.push(value),
+    // Usage instrumentation cannot add its timing header to an immutable response.
+    execute: async () => Response.error(),
+  }), TypeError);
+  assert.deepEqual(observed, [{ terminal: 'failed' }]);
+});
+
 test('only an explicitly eligible SSE operation emits ordered request-bound answer drafts', async () => {
   const response = await executeAskRequest(new Request('http://local', { headers: { accept: 'text/event-stream' } }), {
     requestId: 'draft', execute: async () => {

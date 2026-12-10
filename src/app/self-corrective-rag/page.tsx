@@ -1,5 +1,7 @@
 'use client';
 
+import { ragAuthFetch as fetch } from '@/lib/security/auth-client';
+
 import React, { useState, useRef, useEffect } from 'react';
 import Link from 'next/link';
 import SelfCorrectiveRAGVisualizer from '@/components/SelfCorrectiveRAGVisualizer';

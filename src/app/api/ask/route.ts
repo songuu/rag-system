@@ -8,15 +8,24 @@ import { getUnifiedPublicationWriteBlock } from '@/lib/security/unified-publicat
 import { warmOllamaEmbeddingModel } from '@/lib/ollama-readiness';
 import { executeAskRequest } from '../../../lib/rag/core/request-execution';
 import { observeAskStage, withAskAnswerStreamingEnabled } from '../../../lib/rag/core/provider-usage-observer';
+import { createAskRetrievalRecordLifecycle } from '@/lib/documents/retrieval-record-execution-context';
+import { classifyCapacityHttpError } from '@/lib/usage/budget-reservation';
+import { QuotaStoreError } from '@/lib/usage/quota-store';
 
 export const runtime = 'nodejs';
 export const maxDuration = 390;
 
 export async function POST(request: NextRequest) {
   const requestId = resolveAskRequestId(request);
-  return executeAskRequest(request, { requestId,
-    execute: signal => executeAsk(new NextRequest(request, { signal }), requestId),
-  });
+  const records = createAskRetrievalRecordLifecycle({ correlationRequestId: requestId, startedAt: Date.now() });
+  return records.run(() => executeAskRequest(request, { requestId, onTerminal: records.seal,
+    // App Router passes a Proxy whose native Request private slots cannot be
+    // read by Node's copy constructor. Transfer public fields and the original
+    // body stream while retaining the executor's deadline/disconnect signal.
+    execute: signal => executeAsk(new NextRequest(request.url, {
+      method: request.method, headers: request.headers, body: request.body, signal,
+    }), requestId),
+  }));
 }
 
 async function executeAsk(request: NextRequest, requestId: string) {
@@ -113,7 +122,9 @@ async function executeAsk(request: NextRequest, requestId: string) {
       }
       // Empty-input loading also checks residency after Ollama has evicted a
       // previously ready model. Start the 30s retrieval clock only afterwards.
-      await observeAskStage('warmup', () => warmOllamaEmbeddingModel(embeddingModel, { signal: request.signal }));
+      await observeAskStage('warmup', () => warmOllamaEmbeddingModel(embeddingModel, {
+        signal: request.signal, waitForLlmWarmup: llmModel,
+      }));
       throwIfRagRequestAborted(request.signal);
     }
     // Only separate a complete, independently recognizable identity clause.
@@ -151,6 +162,31 @@ async function executeAsk(request: NextRequest, requestId: string) {
     }
     return result;
   } catch (error) {
+    const capacityError = !request.signal.aborted ? classifyCapacityHttpError(error) : null;
+    if (capacityError) {
+      return NextResponse.json({
+        success: false,
+        code: capacityError.code,
+        requestId,
+        error: capacityError.status === 429
+          ? '当前工作区配额或速率已达上限，请稍后重试。'
+          : '模型服务繁忙，请稍后重试。',
+      }, {
+        status: capacityError.status,
+        headers: { 'cache-control': 'no-store', 'retry-after': String(capacityError.retryAfterSeconds) },
+      });
+    }
+    if (!request.signal.aborted && error instanceof QuotaStoreError) {
+      return NextResponse.json({
+        success: false,
+        code: error.code,
+        requestId,
+        error: '工作区配额服务暂不可用，请稍后重试。',
+      }, {
+        status: error.status,
+        headers: { 'cache-control': 'no-store', 'retry-after': String(error.retryAfterSeconds ?? 5) },
+      });
+    }
     const preparationCode = error instanceof Error
       ? 'code' in error ? error.code : error.message === 'MODEL_PRELOAD_BUSY' ? error.message : undefined
       : undefined;

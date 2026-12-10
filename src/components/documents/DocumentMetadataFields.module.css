@@ -1,0 +1,19 @@
+.panel { min-width:0; margin:16px 0; padding:16px; border:1px solid var(--border-color,#dedfe5); border-radius:12px; background:var(--card-bg,#fafbfc); }
+.panel legend { padding:0 6px; font-weight:650; font-size:13px; }
+.panel p,.status { color:var(--text-secondary,#657084); font-size:12px; line-height:1.65; }
+.panel p { margin:0 0 12px; }
+.grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,220px),1fr)); gap:14px; }
+.field { display:flex; flex-direction:column; gap:6px; min-width:0; }
+.field label { font-size:12px; font-weight:600; overflow-wrap:anywhere; }
+.field small { font-size:11px; font-weight:400; color:var(--text-secondary,#657084); }
+.field input,.field select,.field textarea { width:100%; min-width:0; box-sizing:border-box; border:1px solid var(--border-color,#d5d9e2); border-radius:7px; background:var(--background,#fff); color:var(--text-primary,#17243b); padding:9px; font:inherit; font-size:12px; }
+.field input:focus-visible,.field select:focus-visible,.field textarea:focus-visible,.panel button:focus-visible,.status button:focus-visible { outline:2px solid #4478dc; outline-offset:2px; }
+.field textarea { resize:vertical; }
+.panel button,.status button { border:1px solid var(--border-color,#d5d9e2); background:var(--background,#fff); color:var(--text-primary,#17243b); border-radius:7px; padding:7px 10px; font:inherit; font-size:12px; cursor:pointer; }
+.panel :disabled,.status :disabled { opacity:.55; cursor:default; }
+.status { display:flex; align-items:center; justify-content:space-between; gap:12px; margin:10px 0; }
+.status span { min-width:0; overflow-wrap:anywhere; }
+.status button { flex-shrink:0; }
+.filterRow { display:grid; grid-template-columns:minmax(100px,1fr) minmax(100px,.8fr) minmax(140px,1.5fr) auto; gap:10px; align-items:start; margin-bottom:12px; }
+.remove { align-self:end; }
+@media(max-width:640px) { .filterRow { grid-template-columns:minmax(0,1fr) minmax(0,1fr); } .filterRow>.field:nth-child(3) { grid-column:1/-1; } .remove { justify-self:end; grid-column:2; } }

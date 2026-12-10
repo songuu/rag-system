@@ -5,6 +5,7 @@ interface ExecutionOptions {
   requestId: string;
   execute(signal: AbortSignal): Promise<Response>;
   budgetMs?: number;
+  onTerminal?: (value: Readonly<{ terminal: 'succeeded' | 'failed' | 'timed-out' | 'cancelled' }>) => void;
 }
 
 /** JSON remains the default. Eligible legacy answers may send transient drafts;
@@ -16,6 +17,17 @@ export async function executeAskRequest(request: Request, options: ExecutionOpti
   const deadline = new AbortController();
   const signal = AbortSignal.any([request.signal, disconnected.signal, deadline.signal]);
   const timer = setTimeout(() => deadline.abort(), budgetMs);
+  let terminalObserved = false;
+  const notifyTerminal = (terminal: 'succeeded' | 'failed' | 'timed-out' | 'cancelled') => {
+    if (terminalObserved) return;
+    terminalObserved = true;
+    // The observer gets no response object or content. A failed record must
+    // neither revise the authoritative answer nor replay its execution.
+    try { options.onTerminal?.(Object.freeze({ terminal: deadline.signal.aborted ? 'timed-out'
+      : signal.aborted ? 'cancelled' : terminal })); } catch { /* The optional observer owns its failure counters. */ }
+  };
+  const responseTerminal = (status: number) => status === 499 ? 'cancelled'
+    : status === 504 ? 'timed-out' : status >= 200 && status < 300 ? 'succeeded' : 'failed';
   const failure = (status: number, code: string, error: string) => Response.json({
     success: false, code, error, requestId: options.requestId,
   }, { status, headers: { 'cache-control': 'no-store', 'x-request-id': options.requestId } });
@@ -56,7 +68,14 @@ export async function executeAskRequest(request: Request, options: ExecutionOpti
     }
   };
   if (!request.headers.get('accept')?.split(',').some(type => type.trim().split(';')[0] === 'text/event-stream')) {
-    return perform();
+    try {
+      const response = await perform();
+      notifyTerminal(responseTerminal(response.status));
+      return response;
+    } catch (error) {
+      notifyTerminal('failed');
+      throw error;
+    }
   }
   const encoder = new TextEncoder();
   let open = true;
@@ -87,7 +106,9 @@ export async function executeAskRequest(request: Request, options: ExecutionOpti
           const payload: unknown = await response.json();
           send(response.ok ? 'result' : 'error', { status: response.status, body: payload,
             timing: response.headers.get('server-timing') });
+          notifyTerminal(responseTerminal(response.status));
         } catch {
+          notifyTerminal('failed');
           send('error', { status: 500, body: { success: false, code: 'ASK_RESPONSE_INVALID',
             error: '响应传输失败，请重试。', requestId: options.requestId } });
         } finally {
@@ -96,7 +117,12 @@ export async function executeAskRequest(request: Request, options: ExecutionOpti
         }
       })();
     },
-    cancel() { open = false; clearInterval(heartbeat); disconnected.abort(); },
+    cancel() {
+      open = false; clearInterval(heartbeat); disconnected.abort();
+      // A disconnected stream may never deliver an error event. Seal now so
+      // late provider completion cannot claim a successful delivered answer.
+      notifyTerminal('cancelled');
+    },
   });
   return new Response(body, { headers: { 'content-type': 'text/event-stream; charset=utf-8',
     'cache-control': 'no-store, no-transform', 'x-accel-buffering': 'no', 'x-request-id': options.requestId } });

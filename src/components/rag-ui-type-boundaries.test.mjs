@@ -27,6 +27,9 @@ function loadSource(path, overrides = {}, globals = {}) {
     exports: testModule.exports,
     require(specifier) {
       if (Object.hasOwn(overrides, specifier)) return overrides[specifier];
+      // UI handlers retain their owned backend fixture; CSRF transport is
+      // exercised separately and must never dispatch real network work here.
+      if (specifier === '@/lib/security/auth-client') return { ragAuthFetch: globals.fetch ?? (() => assert.fail('Unexpected UI backend fetch')) };
       if (['react', 'react/jsx-runtime', 'clsx', 'tailwind-merge'].includes(specifier)) {
         return requireDependency(specifier);
       }
@@ -311,6 +314,8 @@ test('expanded chat retrieval totals never substitute the number of returned hit
   const component = loadSource('src/components/ChatMessage.tsx', {
     react: hooks.react,
     '@/components/AnswerProcessingPanel': () => null,
+    '@/components/citations/CitationPagePreview': loadSource('src/components/citations/CitationPagePreview.tsx'),
+    '@/lib/rag/citations/page-preview-contract': loadSource('src/lib/rag/citations/page-preview-contract.ts'),
     '@/lib/rag/citations/reference-parser': loadSource('src/lib/rag/citations/reference-parser.ts'),
   }).default;
   for (const totalDocuments of [null, undefined, 0, 7]) {

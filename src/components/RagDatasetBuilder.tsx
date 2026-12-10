@@ -1,5 +1,7 @@
 'use client';
 
+import { ragAuthFetch as fetch } from '@/lib/security/auth-client';
+
 import { useCallback, useEffect, useRef, useState, type ChangeEvent } from 'react';
 import { reviewDraftCase, serializeDatasetDraft, updateDraftCase, validateDatasetDraft } from '@/lib/rag/eval/dataset-draft';
 import type { RagEvalCase, RagEvalDataset, RagEvalRelevance } from '@/lib/rag/eval/types';

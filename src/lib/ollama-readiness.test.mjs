@@ -177,3 +177,70 @@ test('an already cancelled embedding waiter never starts provider work', async (
     fetch: async () => { assert.fail('cancelled caller must not load a model'); },
   }), { name: 'AbortError' });
 });
+
+test('interactive embedding waits for the complete matching background preload before probing', async () => {
+  const preparation=Promise.withResolvers(),generation=Promise.withResolvers(),events=[];
+  const baseUrl='http://ordered-interactive.invalid',embedding='ordered-embedding',llm='ordered-llm';
+  beginOllamaModelWarmup(llm,{baseUrl,preparationKey:`embedding:ollama:${embedding}`,
+    prepare:async()=>{events.push('prepare');await preparation.promise;},
+    fetch:async()=>{events.push('generation');await generation.promise;return Response.json({done:true});}});
+  const pending=readiness.warmOllamaEmbeddingModel(embedding,{baseUrl,waitForLlmWarmup:llm,
+    fetch:async()=>{events.push('embedding');return Response.json({embeddings:[]});}});
+  try {
+    await new Promise(resolve=>setImmediate(resolve));assert.deepEqual(events,['prepare']);
+    preparation.resolve();await new Promise(resolve=>setImmediate(resolve));assert.deepEqual(events,['prepare','generation']);
+    generation.resolve();assert.equal((await pending).phase,'ready');assert.deepEqual(events,['prepare','generation','embedding']);
+  } finally {preparation.resolve();generation.resolve();await pending;await new Promise(resolve=>setImmediate(resolve));}
+});
+
+test('a cancelled or deadline-expired preload waiter cannot cancel the shared job or start an embedding probe', async () => {
+  const generation=Promise.withResolvers(),baseUrl='http://cancel-preload-wait.invalid',llm='cancel-preload-llm',embedding='cancel-preload-embedding';
+  let providerSignal,calls=0;
+  beginOllamaModelWarmup(llm,{baseUrl,preparationKey:`embedding:ollama:${embedding}`,
+    fetch:async(_url,request)=>{providerSignal=request.signal;await generation.promise;return Response.json({done:true});}});
+  const options={baseUrl,waitForLlmWarmup:llm,fetch:async()=>{calls++;return Response.json({embeddings:[]});}};
+  const controller=new AbortController(),cancelled=readiness.warmOllamaEmbeddingModel(embedding,{...options,signal:controller.signal});
+  const rejected=assert.rejects(cancelled,{name:'AbortError'}),survivor=readiness.warmOllamaEmbeddingModel(embedding,options);
+  try {
+    await new Promise(resolve=>setImmediate(resolve));controller.abort();await rejected;assert.equal(calls,0);assert.equal(providerSignal.aborted,false);
+    await assert.rejects(readiness.warmOllamaEmbeddingModel(embedding,{...options,signal:AbortSignal.timeout(10)}),{name:'TimeoutError'});
+    assert.equal(calls,0);generation.resolve();assert.equal((await survivor).phase,'ready');assert.equal(calls,1);
+    await readiness.warmOllamaEmbeddingModel(embedding,options);assert.equal(calls,2,'completed readiness still requires a fresh residency probe');
+  } finally {generation.resolve();await survivor;await rejected;}
+});
+
+test('only the same preparation identity waits, and a failed background preload still permits a fresh embedding check', async () => {
+  const preparation=Promise.withResolvers(),baseUrl='http://preload-wait-identity.invalid',llm='identity-wait-llm',embedding='identity-wait-embedding',calls=[];
+  beginOllamaModelWarmup(llm,{baseUrl,preparationKey:`embedding:ollama:${embedding}`,prepare:()=>preparation.promise,
+    fetch:async()=>Response.json({error:'private provider failure'},{status:500})});
+  const fetch=async(_url,request)=>{calls.push(JSON.parse(request.body).model);return Response.json({embeddings:[]});};
+  const matching=readiness.warmOllamaEmbeddingModel(embedding,{baseUrl,waitForLlmWarmup:llm,fetch});
+  try {
+    assert.equal((await readiness.warmOllamaEmbeddingModel('other-embedding',{baseUrl,waitForLlmWarmup:llm,fetch})).phase,'ready');
+    assert.deepEqual(calls,['other-embedding']);preparation.resolve();assert.equal((await matching).phase,'ready');
+    assert.deepEqual(calls,['other-embedding',embedding]);assert.equal(getOllamaModelReadiness(llm,{baseUrl,preparationKey:`embedding:ollama:${embedding}`}).phase,'failed');
+  } finally {preparation.resolve();await matching;await new Promise(resolve=>setImmediate(resolve));}
+});
+
+test('cleanup of a ready preload cannot detach a replacement job for the same identity', async () => {
+  const baseUrl='http://replacement-preload.invalid',llm='replacement-llm',embedding='replacement-embedding',replacement=Promise.withResolvers();
+  const options={baseUrl,preparationKey:`embedding:ollama:${embedding}`,fetch:async()=>Response.json({done:true})};
+  beginOllamaModelWarmup(llm,options);
+  // Restart in the public ready transition, before the old finally microtask.
+  await new Promise((resolve,reject)=>{
+    let attempts=0;
+    const observe=()=>{
+      if(getOllamaModelReadiness(llm,options)?.phase==='ready'){
+        beginOllamaModelWarmup(llm,{...options,prepare:()=>replacement.promise});resolve();
+      }else if(++attempts>1000)reject(new Error('preload did not reach ready'));
+      else queueMicrotask(observe);
+    };queueMicrotask(observe);
+  });
+  await new Promise(resolve=>setImmediate(resolve));let probes=0;
+  const pending=readiness.warmOllamaEmbeddingModel(embedding,{baseUrl,waitForLlmWarmup:llm,
+    fetch:async()=>{probes++;return Response.json({embeddings:[]});}});
+  try {
+    await new Promise(resolve=>setImmediate(resolve));assert.equal(getOllamaModelReadiness(llm,options).phase,'loading');assert.equal(probes,0);
+    replacement.resolve();assert.equal((await pending).phase,'ready');assert.equal(probes,1);
+  } finally {replacement.resolve();await pending;await new Promise(resolve=>setImmediate(resolve));}
+});

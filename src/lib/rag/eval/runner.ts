@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createEvalRetrievalRecordRun, withEvalRetrievalRecordRun } from '../../documents/retrieval-record-eval-context';
 
 import { createRagEvalDatasetHash, parseRagEvalDataset } from './dataset';
 import {
@@ -64,6 +64,9 @@ export async function runRagEval(
     judge: options.assessment?.judge ? options.assessment.judgeIdentity ?? { id: 'unidentified', revision: 'unknown', rubricVersion: 'unknown' } : null,
   };
   const clock = options.clock ?? (() => new Date());
+  // A report label may be supplied by callers; execution authority is always
+  // minted before dispatch and travels only through the private server context.
+  const recordRun = createEvalRetrievalRecordRun();
   const startedAt = clock().toISOString();
   const results: RagEvalCaseResult[] = [];
   let stopped = false;
@@ -71,7 +74,7 @@ export async function runRagEval(
   for (const evalCase of dataset.cases) {
     if (stopped) { results.push({ caseId: evalCase.id, status: 'failed', error: '[rag-eval runner] not attempted after an earlier failed case' }); continue; }
     try {
-      const targetResult = await target.run({
+      const targetResult = await withEvalRetrievalRecordRun(recordRun, () => target.run({
         evalCase: {
           query: evalCase.query,
           ...(evalCase.scope === undefined
@@ -86,7 +89,7 @@ export async function runRagEval(
         },
         corpus: dataset.corpus,
         topK,
-      });
+      }));
       validateTargetResult(dataset, targetResult);
       const citationDetails = targetResult.citations ?? [];
       const citationMetrics = evaluateCitations(evalCase, targetResult.evidence, citationDetails);
@@ -148,7 +151,7 @@ export async function runRagEval(
 
   return {
     schemaVersion: 'rag-eval-run/v1',
-    runId: options.runId ?? `rag-eval-${Date.now()}-${randomUUID().slice(0, 8)}`,
+    runId: options.runId ?? recordRun.runId,
     startedAt,
     completedAt: clock().toISOString(),
     dataset: {

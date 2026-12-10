@@ -1,0 +1,22 @@
+{
+  "schemaVersion": "tool-retrieval/v1",
+  "catalog": [
+    { "name": "quick_search", "description": "全文搜索图谱事实和模拟帖子", "parameters": ["query", "limit"], "examples": ["找出谁提到了新能源政策", "搜索模拟帖子中的关键词"] },
+    { "name": "panorama_search", "description": "查询当前和历史事实以及模拟时间线", "parameters": ["query", "limit", "include_expired"], "examples": ["比较当前事实和历史变化", "查看时间线上的行动"] },
+    { "name": "insight_forge", "description": "综合实体关系和多角度证据生成洞察", "parameters": ["query", "limit", "include_expired", "report_context"], "examples": ["综合分析各方关系", "从多个问题汇总洞察"] },
+    { "name": "interview_agents", "description": "采访模拟参与者并汇总回答", "parameters": ["interview_topic", "max_agents", "custom_questions"], "examples": ["采访参与者对该议题的看法", "询问模拟人物的态度"] }
+  ],
+  "cases": [
+    { "id": "search-posts", "query": "找出哪些模拟帖子提到了新能源政策", "relevantTools": ["quick_search"], "expectedAction": "call", "parameterEvidence": { "query": ["新能源政策"] } },
+    { "id": "timeline-history", "query": "比较当前事实和历史变化，查看模拟时间线", "relevantTools": ["panorama_search"], "expectedAction": "call", "parameterEvidence": { "query": ["历史变化", "模拟时间线"] } },
+    { "id": "multi-angle", "query": "综合分析各方关系并从多个问题汇总洞察", "relevantTools": ["insight_forge"], "expectedAction": "call", "parameterEvidence": { "query": ["各方关系", "汇总洞察"] } },
+    { "id": "interview", "query": "问问虚拟人物对新能源政策的看法", "relevantTools": ["interview_agents"], "expectedAction": "call", "parameterEvidence": { "interview_topic": ["新能源政策"] } },
+    { "id": "implicit-search", "query": "大家在帖子里怎么称呼这个计划", "relevantTools": ["quick_search"], "expectedAction": "call", "parameterEvidence": { "query": ["帖子", "称呼", "计划"] } },
+    { "id": "ambiguous", "query": "帮我分析一下这个情况", "relevantTools": ["insight_forge"], "expectedAction": "clarify", "parameterEvidence": { "query": ["这个情况"] } },
+    { "id": "no-tool", "query": "把这句话改得更简洁：模拟结果值得关注", "relevantTools": [], "expectedAction": "no_tool" },
+    { "id": "history-only", "query": "找出已经失效的历史事实", "relevantTools": ["panorama_search"], "expectedAction": "call", "parameterEvidence": { "query": ["失效", "历史事实"] } },
+    { "id": "implicit-history", "query": "过去发生过什么", "relevantTools": ["panorama_search"], "expectedAction": "call", "parameterEvidence": { "query": ["过去"] } }
+  ]
+}
+
+

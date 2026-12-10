@@ -8,7 +8,7 @@ import {
 export interface ElasticsearchClientPort {
   search(input: Record<string, unknown>, options?: { signal?: AbortSignal }): Promise<unknown>;
   bulk(input: Record<string, unknown>, options?: { signal?: AbortSignal }): Promise<unknown>;
-  deleteByQuery(input: Record<string, unknown>, options?: { signal?: AbortSignal }): Promise<unknown>;
+  deleteByQuery(input: Record<string, unknown>, options?: { signal?: AbortSignal; requestTimeout?: number }): Promise<unknown>;
   ping(options?: Record<string, unknown>): Promise<unknown>;
   indices: {
     exists(input: { index: string }): Promise<boolean>;

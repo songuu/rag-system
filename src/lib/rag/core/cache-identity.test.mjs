@@ -63,6 +63,25 @@ test('RAG cache identity rejects missing version dimensions', () => {
   );
 });
 
+test('answer and context identities isolate authenticated actors and stay stable for one actor', () => {
+  for (const kind of ['answer', 'context']) {
+    const first = createRagCacheIdentity(createInput({ kind, actorId: 'principal-a' }));
+    const same = createRagCacheIdentity(createInput({ kind, actorId: 'principal-a' }));
+    const other = createRagCacheIdentity(createInput({ kind, actorId: 'principal-b' }));
+    assert.equal(first.key, same.key);
+    assert.equal(first.components.actorId, 'principal-a');
+    assert.notEqual(first.key, other.key);
+    assert.throws(() => createRagCacheIdentity(createInput({ kind, actorId: '' })), /actorId is required/);
+  }
+});
+
+test('actorless legacy cache inputs retain their existing identity key', () => {
+  const identity = createRagCacheIdentity(createInput());
+  assert.equal(identity.key, 'rag:answer:ccde2be3822d3323784d7b12e54bb23ffc4f380a3c5ce80e987b7ddb6310b78c');
+  assert.equal(Object.hasOwn(identity.components, 'actorId'), false);
+  assert.equal(createRagCacheIdentity(createInput({ actorId: undefined })).key, identity.key);
+});
+
 test('RAG context digest changes for prompt-visible source, score, or content changes', () => {
   const contexts = [
     '[1] (score: 0.9000) (source: a.md)\nalpha',

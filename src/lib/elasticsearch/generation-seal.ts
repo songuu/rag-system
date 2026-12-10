@@ -98,9 +98,10 @@ export async function inspectGenerationIndexOperation(input: {
 export async function createOwnedGenerationIndex(input: {
   client: SealClient;
   operation: GenerationIndexOperation;
+  lexicalProfile?: 'cjk' | 'cjk-smartcn';
 }): Promise<OwnedGenerationIndex> {
   const { identity, indexName, marker } = copyOperation(input.operation);
-  const mapping = buildGenerationLexicalMapping().mappings;
+  const mapping = buildGenerationLexicalMapping(input.lexicalProfile).mappings;
   const created = object(body(await input.client.indices.create({ index: indexName,
     mappings: { ...mapping, _meta: { generation_owner: marker } } })));
   if (created.acknowledged !== true || created.index !== indexName) {

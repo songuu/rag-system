@@ -1,6 +1,16 @@
 import assert from 'node:assert/strict';
+import { registerHooks } from 'node:module';
 import test from 'node:test';
-import { resolveSessionModelConfig, isSameModel, requestSessionModelSelection } from './model-selection.ts';
+
+registerHooks({ resolve(specifier, context, nextResolve) {
+  try { return nextResolve(specifier, context); } catch (error) {
+    if (error?.code === 'ERR_MODULE_NOT_FOUND' && /^\.\.?\//.test(specifier) && !specifier.endsWith('.ts')) {
+      return nextResolve(specifier + '.ts', context);
+    }
+    throw error;
+  }
+} });
+const { resolveSessionModelConfig, isSameModel, requestSessionModelSelection } = await import('./model-selection.ts');
 
 const serverConfig = {
   llm: { provider: 'ollama', model: 'llama3.1' },

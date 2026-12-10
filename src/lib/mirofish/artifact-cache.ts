@@ -190,7 +190,8 @@ export function saveMiroFishProfileBatchToCache(
 export async function purgeMiroFishLegacyGraphCache(
   cacheDirectory = resolveMiroFishCacheDirectory()
 ): Promise<MiroFishLegacyGraphCacheCleanupResult> {
-  const resolvedDirectory = path.resolve(cacheDirectory);
+  // Configured cache roots are runtime state, not build-time asset globs.
+  const resolvedDirectory = path.resolve(/*turbopackIgnore: true*/ cacheDirectory);
   const existingCleanup = legacyGraphCacheCleanupByDirectory.get(resolvedDirectory);
   if (existingCleanup) return existingCleanup;
 

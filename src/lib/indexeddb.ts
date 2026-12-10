@@ -3,6 +3,28 @@ import type { AnswerProcessingDetails } from '@/lib/rag/answer-processing';
 import type { RagCitations, RagCitationItem } from '@/lib/rag/citations/types';
 import type { ChatQueryAnalysis, ChatRetrievalDetails } from '@/lib/rag/chat-types';
 
+export interface MessageValidationSummary {
+  version: 'answer-validation/v1';
+  strictEvidence: boolean;
+  passed: boolean;
+  status: 'verified' | 'repaired' | 'partial' | 'abstained' | 'retracted';
+  reason:
+    | 'ok'
+    | 'non_strict_pass'
+    | 'explicit_abstention'
+    | 'format_repaired'
+    | 'partial_verified_claims'
+    | 'missing_citations'
+    | 'invalid_citation_numbers'
+    | 'unavailable_citation_sources'
+    | 'conflicting_sources_collapsed'
+    | 'malicious_instruction_detected'
+    | 'repair_failed'
+    | 'revocation_race';
+  repairAttempts: 0 | 1;
+  persistToHistory: boolean;
+}
+
 export interface ConversationMessage {
   id: string;
   type: 'user' | 'assistant';
@@ -14,6 +36,49 @@ export interface ConversationMessage {
   queryAnalysis?: ChatQueryAnalysis | null;
   processingDetails?: AnswerProcessingDetails;
   citations?: RagCitations;
+  validation?: MessageValidationSummary;
+}
+
+const VALIDATION_STATUSES = new Set(['verified', 'repaired', 'partial', 'abstained', 'retracted']);
+const VALIDATION_REASONS = new Set([
+  'ok',
+  'non_strict_pass',
+  'explicit_abstention',
+  'format_repaired',
+  'partial_verified_claims',
+  'missing_citations',
+  'invalid_citation_numbers',
+  'unavailable_citation_sources',
+  'conflicting_sources_collapsed',
+  'malicious_instruction_detected',
+  'repair_failed',
+  'revocation_race',
+]);
+
+/** Project only allowlisted scalar validation fields; never store raw prompts or evidence text. */
+export function projectMessageValidation(value: unknown): MessageValidationSummary | undefined {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
+  const input = value as Record<string, unknown>;
+  if (
+    input.version !== 'answer-validation/v1'
+    || typeof input.strictEvidence !== 'boolean'
+    || typeof input.passed !== 'boolean'
+    || typeof input.persistToHistory !== 'boolean'
+    || !VALIDATION_STATUSES.has(String(input.status))
+    || !VALIDATION_REASONS.has(String(input.reason))
+    || (input.repairAttempts !== 0 && input.repairAttempts !== 1)
+  ) {
+    return undefined;
+  }
+  return {
+    version: 'answer-validation/v1',
+    strictEvidence: input.strictEvidence,
+    passed: input.passed,
+    status: input.status as MessageValidationSummary['status'],
+    reason: input.reason as MessageValidationSummary['reason'],
+    repairAttempts: input.repairAttempts,
+    persistToHistory: input.persistToHistory,
+  };
 }
 
 /** Store reference handles only; cached source text cannot authorize a later preview. */
@@ -71,8 +136,11 @@ function projectStoredMessage(
 ): ConversationMessage {
   const projected = { ...message };
   delete projected.citations;
+  delete projected.validation;
   const citations = projectMessageCitations(message.citations, partition, now);
   if (citations) projected.citations = citations;
+  const validation = projectMessageValidation(message.validation);
+  if (validation && validation.persistToHistory) projected.validation = validation;
   return projected;
 }
 

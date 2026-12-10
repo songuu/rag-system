@@ -108,13 +108,15 @@ export async function createPersistedElasticsearchIndex(input: {
   attempt: PublicationAttempt;
   contentVersion: string;
   create?: typeof createOwnedGenerationIndex;
+  lexicalProfile?: 'cjk' | 'cjk-smartcn';
 }): Promise<{ operation: DurableElasticsearchOperation; handle: OwnedGenerationIndex }> {
   const prepared = await input.store.prepare(input.attempt, input.contentVersion);
   try {
     // A database timeout here may mean the transition committed; expose the
     // durable ID so callers inspect it before deciding how to recover.
     const creating = await input.store.startCreate(input.attempt, prepared);
-    const handle = await (input.create ?? createOwnedGenerationIndex)({ client: input.client, operation: creating });
+    const handle = await (input.create ?? createOwnedGenerationIndex)({ client: input.client, operation: creating,
+      ...(input.lexicalProfile ? { lexicalProfile: input.lexicalProfile } : {}) });
     const bound = await input.store.bindObserved(input.attempt, creating, input.client);
     if (handle.indexName !== bound.indexName || handle.indexUuid !== bound.indexUuid) throw conflict();
     return { operation: bound, handle };

@@ -47,6 +47,13 @@ test('preparation is deterministic and binds source identity, original bytes and
   }
 });
 
+test('publication retains exact 50 MiB source bytes but refuses the next byte', () => {
+  const input = fixture(); input.sourceBytes = Buffer.alloc(50 * 1024 * 1024);
+  assert.equal(preparePublicationAsset(input).sourceBytes.length, input.sourceBytes.length);
+  input.sourceBytes = Buffer.alloc(50 * 1024 * 1024 + 1);
+  assert.throws(() => preparePublicationAsset(input), /source/i);
+});
+
 test('source buffers are copied and invalid vector or chunk identity fails before database I/O', async () => {
   const input = fixture();
   const prepared = preparePublicationAsset(input);

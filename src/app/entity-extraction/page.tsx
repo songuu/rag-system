@@ -1,7 +1,10 @@
 'use client';
 
+import { ragAuthFetch as fetch } from '@/lib/security/auth-client';
+
 import React, { useState, useEffect, useCallback } from 'react';
 import Link from 'next/link';
+import { findEquivalentOllamaModel, resolveConfiguredOllamaModel } from '@/lib/ollama-model-name';
 import KnowledgeGraphViewer from '@/components/KnowledgeGraphViewer';
 
 // ==================== 类型定义 ====================
@@ -152,11 +155,21 @@ export default function EntityExtractionPage() {
         setLlmModels(allLlmModels);
         setEmbeddingModels(data.embeddingModels || []);
         
-        // 如果当前配置的模型不在列表中，自动选择第一个
-        if (allLlmModels.length > 0) setConfig(prev => allLlmModels.some(m => m.name === prev.llmModel)
-          ? prev : { ...prev, llmModel: allLlmModels[0].name });
-        if (data.embeddingModels?.length > 0) setConfig(prev => data.embeddingModels.some((m: EmbeddingModel) => m.name === prev.embeddingModel)
-          ? prev : { ...prev, embeddingModel: data.embeddingModels[0].name });
+        // 优先匹配后端配置的模型（兼容 :latest 标签），避免默认落到超大或无关模型
+        if (allLlmModels.length > 0) {
+          const preferredLlm = resolveConfiguredOllamaModel(data.providerConfig?.llm?.model, allLlmModels);
+          setConfig(prev => {
+            const matched = preferredLlm || findEquivalentOllamaModel(prev.llmModel, allLlmModels) || allLlmModels[0].name;
+            return matched === prev.llmModel ? prev : { ...prev, llmModel: matched };
+          });
+        }
+        if (data.embeddingModels?.length > 0) {
+          const preferredEmb = resolveConfiguredOllamaModel(data.providerConfig?.embedding?.model, data.embeddingModels);
+          setConfig(prev => {
+            const matched = preferredEmb || findEquivalentOllamaModel(prev.embeddingModel, data.embeddingModels) || data.embeddingModels[0].name;
+            return matched === prev.embeddingModel ? prev : { ...prev, embeddingModel: matched };
+          });
+        }
       }
     }).catch(error => {
       console.error('加载模型失败:', error);
@@ -335,7 +348,7 @@ export default function EntityExtractionPage() {
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6">
         <div className="grid grid-cols-1 lg:grid-cols-4 gap-6">
           {/* 左侧控制面板 */}
-          <div className="lg:col-span-1 space-y-4">
+          <div className="lg:col-span-1 min-w-0 space-y-4">
             {/* 输入选择 */}
             <div className="bg-slate-800/50 rounded-xl border border-slate-700 p-4">
               <h3 className="text-sm font-semibold text-white mb-3 flex items-center gap-2">
@@ -613,7 +626,7 @@ export default function EntityExtractionPage() {
             {progress && (
               <div className="bg-slate-800/50 rounded-xl border border-slate-700 p-4">
                 <div className="flex items-center justify-between mb-2">
-                  <span className="text-sm text-white">{progress.message}</span>
+                  <span className="text-sm text-white min-w-0 break-words">{progress.message}</span>
                   <span className="text-xs text-purple-400">{Math.round(getProgressPercent())}%</span>
                 </div>
                 <div className="h-2 bg-slate-700 rounded-full overflow-hidden">
@@ -631,9 +644,9 @@ export default function EntityExtractionPage() {
             {/* 错误提示 */}
             {error && (
               <div className="bg-red-500/20 border border-red-500/50 rounded-xl p-4">
-                <div className="flex items-center gap-2 text-red-400">
-                  <span>❌</span>
-                  <span className="text-sm">{error}</span>
+                <div className="flex items-start gap-2 text-red-400">
+                  <span className="shrink-0">❌</span>
+                  <span className="text-sm min-w-0 break-words">{error}</span>
                 </div>
               </div>
             )}
@@ -661,10 +674,10 @@ export default function EntityExtractionPage() {
           </div>
 
           {/* 右侧可视化区域 */}
-          <div className="lg:col-span-3">
+          <div className="lg:col-span-3 min-w-0">
             {/* 标签页切换 */}
             {graph && (
-              <div className="flex gap-2 mb-4">
+              <div className="flex flex-wrap gap-2 mb-4">
                 {[
                   { id: 'graph', label: '🕸️ 图谱视图', desc: '可视化知识图谱' },
                   { id: 'entities', label: '👤 实体列表', desc: `${graph.metadata.entityCount} 个实体` },
@@ -674,7 +687,7 @@ export default function EntityExtractionPage() {
                   <button
                     key={tab.id}
                     onClick={() => setActiveTab(tab.id as typeof activeTab)}
-                    className={`flex-1 p-3 rounded-xl transition-all ${
+                    className={`min-w-[120px] flex-1 p-3 rounded-xl transition-all ${
                       activeTab === tab.id
                         ? 'bg-purple-600/30 border border-purple-500/50 text-white'
                         : 'bg-slate-800/50 border border-slate-700 text-slate-400 hover:text-white hover:bg-slate-800'

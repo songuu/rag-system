@@ -1,6 +1,6 @@
 import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
 
-export type RagAccessMode = 'local-dev' | 'single-tenant-token';
+export type RagAccessMode = 'local-dev' | 'single-tenant-token' | 'oidc';
 export type RagTenantRole = 'owner' | 'admin' | 'member' | 'viewer';
 export type RagCapability =
   | 'query'
@@ -21,9 +21,15 @@ export interface RagSecurityContext {
    * tenant/corpus isolation. local-dev remains compatible with the legacy shared stores.
    */
   enforceIsolation: boolean;
+  /** OIDC workspace membership alone cannot administer instance-wide models. */
+  runtimeAdministrator?: boolean;
+  /** Durable work keeps only the credential identity so revocation can be rechecked. */
+  apiCredentialId?: string;
 }
 
 export interface RagSecurityRequest {
+  method?: string;
+  url?: string;
   headers: {
     get(name: string): string | null;
   };
@@ -42,8 +48,11 @@ export type RagSecurityErrorCode =
   | 'RAG_SCOPE_CONFIG_MISSING'
   | 'RAG_AUTH_REQUIRED'
   | 'RAG_AUTH_INVALID'
+  | 'RAG_PRINCIPAL_CHANGED'
   | 'RAG_CORPUS_INVALID'
   | 'RAG_CORPUS_FORBIDDEN'
+  | 'RAG_CSRF_FORBIDDEN'
+  | 'RAG_AUTH_UNAVAILABLE'
   | 'RAG_CAPABILITY_FORBIDDEN';
 
 export class RagSecurityError extends Error {
@@ -56,8 +65,9 @@ export class RagSecurityError extends Error {
     status: number;
     message: string;
     requestId: string;
+    cause?: unknown;
   }) {
-    super(input.message);
+    super(input.message, input.cause === undefined ? undefined : { cause: input.cause });
     this.name = 'RagSecurityError';
     this.code = input.code;
     this.status = input.status;
@@ -102,6 +112,11 @@ export async function resolveRagSecurityContext(
     case 'single-tenant-token':
       context = resolveSingleTenantContext(request, env, requestedCorpusId, requestId);
       break;
+    case 'oidc': {
+      const { resolveOidcRagContext } = await import('./auth-runtime');
+      context = await resolveOidcRagContext(request, { env, requestedCorpusId, requestId });
+      break;
+    }
   }
 
   assertCapability(context, capability);
@@ -112,11 +127,16 @@ export function canRagRole(role: RagTenantRole, capability: RagCapability): bool
   return ROLE_CAPABILITIES[role].has(capability);
 }
 
+export function canRagCapability(context: RagSecurityContext, capability: RagCapability): boolean {
+  return canRagRole(context.role, capability)
+    && !(capability === 'manage-runtime' && context.accessMode === 'oidc' && context.runtimeAdministrator !== true);
+}
+
 export function assertCapability(
   context: RagSecurityContext,
   capability: RagCapability
 ): void {
-  if (canRagRole(context.role, capability)) return;
+  if (canRagCapability(context, capability)) return;
   throw securityError(
     'RAG_CAPABILITY_FORBIDDEN',
     403,
@@ -130,7 +150,7 @@ export const assertRagCapability = assertCapability;
 
 function resolveAccessMode(env: NodeJS.ProcessEnv, requestId: string): RagAccessMode {
   const raw = (env.RAG_ACCESS_MODE || env.RAG_AUTH_MODE || 'local-dev').trim().toLowerCase();
-  if (raw === 'local-dev' || raw === 'single-tenant-token') {
+  if (raw === 'local-dev' || raw === 'single-tenant-token' || raw === 'oidc') {
     return raw;
   }
   throw securityError(

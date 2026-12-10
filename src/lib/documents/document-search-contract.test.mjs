@@ -27,6 +27,25 @@ test('document search defaults to Milvus + Elasticsearch hybrid retrieval', () =
     topK: 12,
   });
 });
+test('untrusted or malformed stage metadata cannot reach numeric UI formatting',()=>{
+  const row={id:'a',documentId:'doc',documentVersion:'v1',content:'text',source:'a.txt',retrievalScore:.1,trustLevel:'external',metadata:{}};
+  for(const retrievalStages of [{denseScore:'bad'}, {denseScore:0,lexicalScore:null,fusionScore:1,scoreKind:{toString:'evil'}},
+    {denseScore:0,lexicalScore:null,fusionScore:1,scoreKind:['rrf']},{denseScore:0,lexicalScore:null,fusionScore:Infinity,scoreKind:'weighted'},
+    {denseScore:null,lexicalScore:null,fusionScore:1,scoreKind:'script'}]) {
+    assert.equal(presentDocumentSearchEvidence([{...row,metadata:{retrievalStages}}],true)[0].stages,undefined);
+  }
+  const retrievalStages={denseScore:.5,lexicalScore:2,fusionScore:.7,scoreKind:'weighted',secret:'ignore'};
+  assert.equal(presentDocumentSearchEvidence([{...row,metadata:{retrievalStages}}])[0].stages,undefined);
+  assert.deepEqual(presentDocumentSearchEvidence([{...row,metadata:{retrievalStages}}],true)[0].stages,
+    {denseScore:.5,lexicalScore:2,fusionScore:.7,scoreKind:'weighted'});
+});
+
+test('search preserves retrieval score and exposes only a finite independent rerank score',()=>{
+  const row={id:'a',documentId:'doc',documentVersion:'v1',content:'text',source:'a.txt',retrievalScore:.03,trustLevel:'external'};
+  const item=presentDocumentSearchEvidence([{...row,rerankScore:.92}],true)[0];
+  assert.equal(item.score,.03);assert.equal(item.rerankScore,.92);
+  for(const rerankScore of ['.9',NaN,Infinity,null])assert.equal(presentDocumentSearchEvidence([{...row,rerankScore}],true)[0].rerankScore,undefined);
+});
 
 test('document search validates bounded filters and identifiers', () => {
   assert.deepEqual(parseDocumentSearchRequest({

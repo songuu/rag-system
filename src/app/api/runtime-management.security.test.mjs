@@ -14,7 +14,7 @@ globalThis.fetch = async () => {
 const modelStub = 'data:text/javascript,' + encodeURIComponent(`
 const record = name => globalThis.runtimeSecurityCalls.push(name);
 export function getConfigSummary() { record('summary'); return {provider:'openai',llmModel:'test',reasoningModel:'test',reasoningBaseUrl:'https://private.example/v1',fastLlmModel:'test',rerankerModel:'test',baseUrl:'https://private.example/v1',hasApiKey:true,requestPolicy:{timeoutMs:1},reasoningRequestPolicy:{timeoutMs:1}}; }
-export function getModelFactory() { record('factory'); return {validateConfig:()=>({valid:true,errors:[]}),getRegisteredModels:()=>[],registerModel:()=>record('register'),reloadConfig:()=>record('reload'),clearCache:()=>record('clear-cache')}; }
+export function getModelFactory() { record('factory'); return {validateConfig:()=>({valid:true,errors:[]}),getRegisteredModels:()=>[{name:'private-dynamic-model'}],registerModel:()=>record('register'),reloadConfig:()=>record('reload'),clearCache:()=>record('clear-cache')}; }
 export function getCurrentProvider() { return 'openai'; }
 export function getReasoningProvider() { return 'openai'; }
 export function createModelRequestTimeoutFetch() { record('transport'); return async()=>{record('network');return Response.json({models:[]});}; }
@@ -31,8 +31,12 @@ export function resolveEmbeddingModelDimension(){return 3;}
 export function getEmbeddingFactory(){record('embedding-factory');return {getProvider:()=>'openai',getAvailableModels:()=>[]};}
 export const SILICONFLOW_MODELS={}, OLLAMA_EMBEDDING_MODELS={}, OPENAI_EMBEDDING_MODELS={};
 `);
+const oidcRuntimeStub = 'data:text/javascript,' + encodeURIComponent(`
+export async function resolveOidcRagContext(_request, options) { return {...globalThis.oidcManagementContext,requestId:options.requestId}; }
+`);
 registerHooks({
   resolve(specifier, context, nextResolve) {
+    if (specifier === './auth-runtime' && context.parentURL?.endsWith('/security/request-context.ts')) return {url:oidcRuntimeStub,shortCircuit:true};
     if (specifier === '@/lib/model-config') return {url:modelStub,shortCircuit:true};
     if (specifier === '@/lib/embedding-config') return {url:embeddingStub,shortCircuit:true};
     if (specifier === 'next/server') return nextResolve('next/server.js', context);
@@ -113,6 +117,16 @@ for (const [route, handlers, actions] of routes) {
     assert.ok(!serialized.includes('fixture-management-secret'));
     assert.equal(response.headers.get('cache-control'),'no-store');
   });
+  for (const role of ['admin', 'owner']) test(route+' OIDC '+role+' cannot read runtime details without instance privilege', async()=>{
+    configure(role);
+    process.env.RAG_ACCESS_MODE='oidc';
+    globalThis.oidcManagementContext={actorId:'principal-a',tenantId:'fixture-tenant',corpusId:'fixture-corpus',role,accessMode:'oidc',enforceIsolation:true,runtimeAdministrator:false};
+    const response=await handlers.GET(request(route));
+    assert.equal(response.status,200);
+    const serialized=JSON.stringify(await response.json());
+    assert.equal(serialized.includes('private.example'),false,serialized);
+    assert.equal(serialized.includes('private-dynamic-model'),false,serialized);
+  });
 }
 for (const role of ['owner','admin']) test(role+' retains authorized runtime management',async()=>{
   configure(role);
@@ -123,4 +137,3 @@ for (const role of ['owner','admin']) test(role+' retains authorized runtime man
   assert.equal(embedded.status,200);
   assert.ok(globalThis.runtimeSecurityCalls.includes('embedding-model'));
 });
-

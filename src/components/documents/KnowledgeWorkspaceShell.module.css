@@ -1,0 +1,7 @@
+.bar{max-width:1440px;margin:20px auto 0;padding:18px 24px;background:var(--surface,#fff);border:1px solid var(--border,#dbe3eb);border-left:3px solid #16686a;border-radius:12px;display:flex;align-items:center;gap:16px;flex-wrap:wrap;color:#20323d}
+.identity{display:flex;align-items:center;gap:12px;flex-wrap:wrap;flex:1;min-width:0}
+.eyebrow{font-size:11px;letter-spacing:.12em;color:#16686a;font-weight:700}
+.identity label{font-size:13px;font-weight:600}.identity select{border:1px solid #c9d5de;background:#fff;border-radius:7px;padding:9px 12px;max-width:100%;min-width:180px;color:#20323d}
+.bar button{border:1px solid #c9d5de;background:#f6f9fa;border-radius:7px;padding:9px 14px;font-size:13px;cursor:pointer}.bar button:disabled,.identity select:disabled{opacity:.6;cursor:default}
+.account{font-size:12px;color:#5f7280;overflow-wrap:anywhere}.hint,.error{width:100%;margin:0;font-size:13px;line-height:1.6;overflow-wrap:anywhere}.hint{color:#526974}.error{color:#a32e2e}
+@media(max-width:640px){.bar{margin:12px 12px 0;padding:14px;gap:12px}.identity{align-items:flex-start;flex-direction:column;gap:8px;width:100%}.identity select{width:100%;min-width:0}.bar button{width:100%}}

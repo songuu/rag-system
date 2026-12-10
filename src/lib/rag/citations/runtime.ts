@@ -2,7 +2,25 @@ import { getPostgresClient } from '../../postgres/client';
 import { getPostgresRuntimeConfig, shouldUsePostgresPersistence } from '../../postgres/env';
 import type { RagSecurityContext } from '../../security/request-context';
 import { CitationError, citationPartition, createCitationLocatorCodec } from './locator-codec';
-import { invokePreRouteProviderWithDeadline } from '../retrieval/pre-route-provider-deadline';
+import {
+  invokePreRouteProviderWithDeadline,
+  RagPreRouteProviderBusyError,
+} from '../retrieval/pre-route-provider-deadline';
+
+async function waitForBusySettlement(delayMs: number, signal?: AbortSignal): Promise<void> {
+  signal?.throwIfAborted();
+  await new Promise<void>((resolve, reject) => {
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(signal?.reason ?? new DOMException('Aborted', 'AbortError'));
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve();
+    }, delayMs);
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
+}
 import { previewCitation } from './preview';
 import { createCitationSourceDependencies, createReadOnlyCitationNeo4jStore } from './source-authority';
 import type { MiroFishGraphArtifactStore } from '../../mirofish/graph-artifact-store';
@@ -37,8 +55,22 @@ export async function previewRuntimeCitation(input: { locator: string; security:
   const connection = getMilvusConnectionConfig();
   const milvus = getMilvusInstance({ address: connection.address, collectionName: connection.defaultCollection, embeddingDimension: connection.defaultDimension, indexType: connection.defaultIndexType, metricType: connection.defaultMetricType, token: connection.token, ssl: connection.ssl });
   const dependencies = createCitationSourceDependencies({ client, store, milvus, localFileAuthority: backend === 'file' && process.env.NODE_ENV !== 'production' });
-  return withKnowledgeGraphQueryAdmission({ security: input.security }, () => invokePreRouteProviderWithDeadline({
-    operationKey: 'citation-preview:' + citationPartition(input.security), timeoutMs: 5000, signal: input.signal,
-    invoke: signal => previewCitation({ ...input, signal, dependencies }),
-  }));
+  const operationKey = 'citation-preview:' + citationPartition(input.security);
+  const retryDelaysMs = [100, 250];
+  return withKnowledgeGraphQueryAdmission({ security: input.security }, async () => {
+    for (let attempt = 0; ; attempt++) {
+      try {
+        return await invokePreRouteProviderWithDeadline({
+          operationKey, timeoutMs: 10000, signal: input.signal,
+          invoke: signal => previewCitation({ ...input, signal, dependencies }),
+        });
+      } catch (error) {
+        if (error instanceof RagPreRouteProviderBusyError && attempt < retryDelaysMs.length) {
+          await waitForBusySettlement(retryDelaysMs[attempt], input.signal);
+          continue;
+        }
+        throw error;
+      }
+    }
+  });
 }

@@ -923,6 +923,8 @@ test('hard-crash reservation phases reconcile on restart and TTL GC reclaims cap
         maxRootBytes: 8 * 1024 * 1024,
         maxScopeBytes: 8 * 1024 * 1024,
         orphanTtlMs: 1,
+        // This case checks crash recovery; allow the complete shard scan.
+        gcMaxDurationMs: 5000,
         now: () => new Date(nowMs),
       };
       const crashing = new FileDurableAskResultArtifactStore(directory, {

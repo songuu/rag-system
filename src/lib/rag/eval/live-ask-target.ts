@@ -1,8 +1,11 @@
 import { canonicalJsonSha256 } from './canonical-json';
+import { createHash } from 'node:crypto';
+import { readVerifiedRerankExecution, withVerifiedRerankObservation } from '../../documents/publication-rerank-identity';
 import { parseRagEvalDataset, createRagEvalDatasetHash } from './dataset';
 import { validateExperimentContract, type RagEvalConfiguration } from './experiment-contract';
 import { parseCitationReferences } from '../citations/reference-parser';
 import { readAskProviderUsage } from '../core/provider-usage-observer';
+import { observePublicationCandidateStages } from './publication-stage-observation';
 import type { RagEvalTarget, RagEvalTargetResult, RagEvalScope, RagEvalRetrievedEvidence } from './types';
 
 export interface LiveAskInput {
@@ -34,15 +37,21 @@ export function createLiveAskEvalTarget(options: LiveAskEvalOptions): RagEvalTar
     if (active) throw new Error('[rag-eval live Ask] concurrent runs are unsupported');
     active = true;
     try {
-      if (!input.evalCase.scope || input.topK !== configuration.retrieval.topK
+      const scope = input.evalCase.scope;
+      if (!scope || input.topK !== configuration.retrieval.topK
         || createRagEvalDatasetHash({ ...dataset, corpus: [...input.corpus] }) !== experiment.datasetSha256) {
         throw new Error('[rag-eval live Ask] dataset, scope or topK binding mismatch');
       }
       await verifyRuntime();
       const started = now();
-      const response = await options.invokeAsk({ question: input.evalCase.query, scope: input.evalCase.scope,
+      const invoke = () => options.invokeAsk({ question: input.evalCase.query, scope,
         topK: input.topK, similarityThreshold: configuration.retrieval.similarityThreshold,
         llmModel: configuration.model.name, embeddingModel: configuration.embedding.name });
+      let response: Response;
+      if (configuration.rerank.enabled) {
+        try { response = await withVerifiedRerankObservation(invoke); }
+        catch { throw new Error('[rag-eval live Ask] trusted rerank invocation binding failed'); }
+      } else response = await invoke();
       const bodyReadStartedAt = now();
       if (!response.ok) throw new Error('[rag-eval live Ask] Ask returned HTTP ' + response.status);
       const body = record(JSON.parse(await readBoundedResponse(response)));
@@ -51,6 +60,23 @@ export function createLiveAskEvalTarget(options: LiveAskEvalOptions): RagEvalTar
       if (body.success !== true || typeof body.answer !== 'string') throw new Error('[rag-eval live Ask] invalid Ask answer');
       const direct = body.conversationMode === 'direct';
       if (!direct && body.publicationViewDigest !== configuration.index.revision) throw new Error('[rag-eval live Ask] publication snapshot mismatch');
+      if (!direct && configuration.retrieval.knowledgeConfig
+        && canonicalJsonSha256(body.knowledgeConfig ?? null) !== canonicalJsonSha256(configuration.retrieval.knowledgeConfig)) {
+        throw new Error('[rag-eval live Ask] knowledge configuration mismatch');
+      }
+      if (configuration.rerank.enabled) {
+        const receipt = readVerifiedRerankExecution(response);
+        if (!receipt || direct || receipt.identity.provider !== configuration.rerank.provider
+          || receipt.identity.model !== configuration.rerank.model || receipt.identity.revision !== configuration.rerank.revision
+          || receipt.identity.deploymentDigest !== configuration.rerank.deploymentDigest
+          || receipt.queryDigest !== 'sha256:' + createHash('sha256').update(input.evalCase.query.trim()).digest('hex')
+          || receipt.tenantId !== scope.tenantId || receipt.corpusId !== scope.corpusId
+          || receipt.viewDigest !== configuration.index.revision
+          || receipt.status === 'empty' && (!Array.isArray(body.evidence) || body.evidence.length !== 0)
+          || canonicalJsonSha256(receipt.knowledgeConfig) !== canonicalJsonSha256(configuration.retrieval.knowledgeConfig ?? null)) {
+          throw new Error('[rag-eval live Ask] trusted rerank execution receipt mismatch');
+        }
+      }
       const models = record(body.models);
       if (models.llm !== configuration.model.name || models.embedding !== configuration.embedding.name) throw new Error('[rag-eval live Ask] effective model identity mismatch');
       if (!Array.isArray(body.evidence)) throw new Error('[rag-eval live Ask] missing observed evidence');
@@ -70,9 +96,9 @@ export function createLiveAskEvalTarget(options: LiveAskEvalOptions): RagEvalTar
       });
       if (new Set(evidence.map(item => item.evidenceId)).size !== evidence.length) throw new Error('[rag-eval live Ask] duplicate observed evidence');
       const details = body.retrievalDetails === undefined ? {} : record(body.retrievalDetails);
-      let candidates: string[] | undefined;
+      let finalCandidates: string[] | undefined;
       if (Array.isArray(details.searchResults)) {
-        candidates = details.searchResults.map(value => {
+        finalCandidates = details.searchResults.map(value => {
           const document = record(record(value).document), id = string(document.id), original = canonical.get(id);
           if (!original || document.content !== original.content) throw new Error('[rag-eval live Ask] candidate outside frozen corpus or content changed');
           const metadata = record(document.metadata);
@@ -81,6 +107,7 @@ export function createLiveAskEvalTarget(options: LiveAskEvalOptions): RagEvalTar
           }
           return id;
         });
+        if (new Set(finalCandidates).size !== finalCandidates.length) throw new Error('[rag-eval live Ask] duplicate final candidate');
       }
       const packing = details.contextPacking === undefined ? undefined : record(details.contextPacking);
       const context = packing ? ids(packing.includedEvidenceIds) : evidence.map(item => item.evidenceId);
@@ -90,7 +117,30 @@ export function createLiveAskEvalTarget(options: LiveAskEvalOptions): RagEvalTar
       const lanes = Array.isArray(body.laneExecutions) ? body.laneExecutions.map(record) : [];
       const reranks = lanes.filter(lane => lane.status === 'completed' && lane.reranking !== undefined);
       // Independent lanes do not define a single global ranked list.
-      const reranked = reranks.length === 1 ? ids(record(reranks[0].reranking).afterEvidenceIds) : undefined;
+      const proofs = reranks.map(lane => {
+        const proof = record(lane.reranking);
+        const before = proof.beforeEvidenceIds === undefined ? undefined : ids(proof.beforeEvidenceIds);
+        const after = proof.afterEvidenceIds === undefined ? undefined : ids(proof.afterEvidenceIds);
+        const beforeIds = before ? new Set(before) : undefined;
+        if (!configuration.rerank.enabled || beforeIds && after && after.some(id => !beforeIds.has(id))) {
+          throw new Error('[rag-eval live Ask] rerank execution contradicts configuration or input');
+        }
+        for (const id of [...(before ?? []), ...(after ?? [])]) {
+          const original = canonical.get(id);
+          if (!original || original.tenantId !== scope.tenantId || original.corpusId !== scope.corpusId
+            || !scope.allowedTrustLevels.some(level => level === original.trustLevel)) {
+            throw new Error('[rag-eval live Ask] rerank evidence is outside frozen scope');
+          }
+        }
+        return before && after ? { before, after } : undefined;
+      });
+      const reranking = lanes.length === 1 && proofs.length === 1 ? proofs[0] : undefined;
+      const diagnostics = details.diagnostics === undefined ? undefined : record(details.diagnostics);
+      const retrievalStages = diagnostics && Object.hasOwn(diagnostics, 'candidateStages')
+        ? observePublicationCandidateStages(diagnostics.candidateStages, { corpus: canonical, scope,
+          finalCandidates, context, rerankEnabled: configuration.rerank.enabled, reranking, rerankExecutionObserved: reranks.length > 0 })
+        // searchResults describe the final list, not the unobserved pre-rerank candidate pool.
+        : { ...(reranking?.before.length ? { reranked: reranking.after } : {}), context };
       const numbered = parseCitationReferences(body.answer, delivered.length);
       const citations = numbered.ranges.flatMap(range => range.numbers.map(number => {
         const item = delivered[number - 1];
@@ -115,7 +165,7 @@ export function createLiveAskEvalTarget(options: LiveAskEvalOptions): RagEvalTar
         ...(disposition ? { disposition } : {}), evidence: delivered, citations,
         policyId: direct ? 'conversation' : 'milvus-2step', laneIds: [...new Set(delivered.map(item => item.laneId!))].concat(delivered.length ? [] : [direct ? 'conversation' : 'document-search']),
         traceId: string(body.traceId), usage,
-        retrievalStages: { ...(candidates ? { candidates } : {}), ...(reranked ? { reranked } : {}), context },
+        retrievalStages,
         usageObservation: { ...capturedUsage, tokens, calls: capturedUsage?.calls ?? {}, latencyMs: { total: usage.totalLatencyMs,
           ...(details.searchTime === undefined ? {} : { retrieval: usage.retrievalLatencyMs }),
           ...(details.llmTime === undefined && capturedUsage?.latencyMs?.generation === undefined ? {} : { generation: usage.generationLatencyMs }) } },

@@ -1,4 +1,5 @@
 import { getActiveEmbeddingIndex } from '../embedding-index-state';
+import {parseRequestedPublicationMetadataFilter as parsePublicationMetadataFilter, type PublicationMetadataFilter} from '../documents/publication-metadata-filter';
 
 export const REQUEST_LIMITS = {
   askJsonBytes: 64 * 1024,
@@ -40,6 +41,7 @@ export interface ValidatedAskInput {
   maxRetries: number;
   enableReranking: boolean;
   raw: Record<string, unknown>;
+  metadataFilter?: PublicationMetadataFilter;
 }
 
 export class RequestValidationError extends Error {
@@ -136,12 +138,19 @@ export function validateAskInput(
     'useAdaptiveEntityRAG',
     'maxRetries',
     'enableReranking',
+    'metadataFilter',
     // Legacy identity fields are accepted for compatibility but never trusted.
     'userId',
     'tenantId',
   ]));
 
   const question = requiredString(raw.question, 'question', REQUEST_LIMITS.questionCharacters);
+  let metadataFilter:PublicationMetadataFilter|undefined;
+  if(raw.metadataFilter!==undefined){
+    if(env.RAG_UNIFIED_PUBLICATION_MODE?.trim().toLowerCase()!=='active')fail('METADATA_FILTER_UNSUPPORTED','元数据过滤需要统一发布模式。',422);
+    try{metadataFilter=parsePublicationMetadataFilter(raw.metadataFilter);}
+    catch{fail('INVALID_METADATA_FILTER','元数据过滤字段、类型或预算无效。',422);}
+  }
   const conversationHistory = validateConversationHistory(raw.conversationHistory);
   const topK = boundedInteger(raw.topK, 'topK', 1, 50, 3);
   const executionMode = optionalEnum(
@@ -198,6 +207,7 @@ export function validateAskInput(
     maxRetries,
     enableReranking: optionalBoolean(raw.enableReranking, 'enableReranking', true),
     raw,
+    ...(metadataFilter===undefined?{}:{metadataFilter}),
   };
 }
 

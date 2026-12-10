@@ -34,7 +34,7 @@ test('published view requires trusted seals, isolates roles, and invalidates on 
     await admin.query("insert into public.corpora (tenant_id,id,name,source_kind) values ($1,$2,$3,'test')", [tenantId, corpusId, 'View test']);
     const { preparePublicationAsset, PostgresPublicationAssetStore } = await import('./publication-asset-store.ts');
     const { PostgresDocumentPublicationStore } = await import('./publication-control.ts');
-    const { readPublicationView, assertPublicationViewCurrent, readPublicationSource } = await import('./publication-view.ts');
+    const { readPublicationView, assertPublicationViewCurrent, readPublicationSource, readPublicationChunk } = await import('./publication-view.ts');
     const { createPublicationChunk, publicationManifestEntry } = await import('./milvus-publication-generation.ts');
     const { generationDocumentDigest } = await import('../elasticsearch/generation-index.ts');
     const { canonicalJson } = await import('../rag/eval/canonical-json.ts');
@@ -122,15 +122,27 @@ test('published view requires trusted seals, isolates roles, and invalidates on 
     await admin.query(`update public.document_publication_heads set active_generation=$4 where tenant_id=$1 and corpus_id=$2 and document_id=$3`,
       [tenantId,corpusId,secondId,candidate2.generation]);
     await admin.query(`create role "${role}" nologin`); roleCreated = true;
+    const inherited=await admin.query('select has_function_privilege($1,$2,\'EXECUTE\') allowed',[role,'public.rag_read_publication_chunk(text,text,text,bigint,bigint,uuid,text,text[],text,integer)']);
+    assert.equal(inherited.rows[0].allowed,false,'PUBLIC must not execute citation chunk reads');
     await admin.query(`grant usage on schema public to "${role}"`);
     await admin.query(`grant execute on function public.rag_read_publication_view(text,text,text[]) to "${role}"`);
     await admin.query(`grant execute on function public.rag_read_publication_source(text,text,text,bigint,bigint,uuid,text,text[],text) to "${role}"`);
+    await admin.query(`grant execute on function public.rag_read_publication_chunk(text,text,text,bigint,bigint,uuid,text,text[],text,integer) to "${role}"`);
     await admin.query(`set role "${role}"`);
     await assert.rejects(admin.query('select public.rag_record_publication_seal($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)',
       [tenantId,corpusId,documentId,candidate.generation,candidate.revision,attempt.leaseToken,collection,'milvus',collection,'123',
         'milvus-exclusive-strong-v1',configDigest,evidenceDigest,milvusManifest]), /permission denied/);
     const restricted = { query: (text, values) => admin.query(text, values) };
     const view = await readPublicationView(retrievalScope, restricted);
+    assert.deepEqual(await readPublicationChunk(view,documentId,0,retrievalScope,restricted),{content:'source',metadata:{}});
+    await assert.rejects(readPublicationChunk(view,documentId,1,retrievalScope,restricted));
+    const currentDoc=view.documents.find(item=>item.documentId===documentId);
+    const readArgs=[tenantId,corpusId,documentId,currentDoc.generation,currentDoc.revision,currentDoc.assetId,currentDoc.assetRevision,['external'],currentDoc.manifestDigest,0];
+    const readSql='select * from public.rag_read_publication_chunk($1,$2,$3,$4::bigint,$5::bigint,$6::uuid,$7,$8::text[],$9,$10::integer)';
+    for(const [index,value] of [[0,'foreign-tenant'],[1,'foreign-corpus'],[2,'missing-doc'],[4,'999'],[6,'999'],[7,['trusted']],[9,-1]]) {
+      const forged=[...readArgs];forged[index]=value;await assert.rejects(restricted.query(readSql,forged));
+    }
+    await assert.rejects(restricted.query('select payload from public.document_publication_asset_chunks limit 1'),/permission denied/);
     assert.equal(view.documents.length, 2);
     assert.equal(view.documents.find(item => item.documentId === documentId).indexUuid, indexUuid);
     assert.ok(Buffer.byteLength(JSON.stringify(view)) < 100000, 'the corpus view must not return original source bytes or vectors');
@@ -147,7 +159,10 @@ test('published view requires trusted seals, isolates roles, and invalidates on 
     await admin.query('alter table public.document_publication_assets disable trigger document_publication_asset_immutable');
     try {
       await mutateSource(Buffer.from('tampered'));
-      await assert.rejects(readPublicationSource(view, documentId, retrievalScope, db), /source|query/i);
+      // Source size is part of the current view. Use a fresh view to reach the
+      // byte-digest guard rather than stopping at the stale-view guard first.
+      const damagedView=await readPublicationView(retrievalScope,db);
+      await assert.rejects(readPublicationSource(damagedView, documentId, retrievalScope, db), /source|query/i);
       await mutateSource(largeSource);
     } finally { await admin.query('alter table public.document_publication_assets enable trigger document_publication_asset_immutable'); }
     const descriptor = JSON.parse(prepared.chunksJson)[0].descriptorJson;
@@ -163,6 +178,7 @@ test('published view requires trusted seals, isolates roles, and invalidates on 
     await admin.query(`update public.document_assets set metadata=jsonb_set(metadata,'{retrieval_enabled}','false') where tenant_id=$1 and corpus_id=$2 and external_document_id=$3`,
       [tenantId,corpusId,documentId]);
     await assert.rejects(assertPublicationViewCurrent(view, retrievalScope, db), /changed/);
+    await assert.rejects(db.query(readSql,readArgs));
     await admin.query(`update public.document_assets set metadata=jsonb_set(metadata,'{retrieval_enabled}','true') where tenant_id=$1 and corpus_id=$2 and external_document_id=$3`,
       [tenantId,corpusId,documentId]);
     await admin.query(`delete from public.document_publication_provider_seals where tenant_id=$1 and corpus_id=$2 and document_id=$3 and provider='elasticsearch'`,

@@ -15,7 +15,7 @@ registerHooks({
   },
 });
 
-const { composeEvidenceContext } = await import('./context-composer.ts');
+const { composeEvidenceContext, composeEvidenceContextV2, renderCanonicalEvidenceContext } = await import('./context-composer.ts');
 const { createRetrievalScope } = await import('../../security/retrieval-scope.ts');
 
 test('context composer consumes canonical evidence and enforces scope', () => {
@@ -41,6 +41,17 @@ test('context composer consumes canonical evidence and enforces scope', () => {
       ),
     /corpus scope mismatch/
   );
+});
+
+test('answer context and canonical agent snapshot omit score headers while evidence retains diagnostics',()=>{
+  const evidence={...createEvidence(),rerankScore:.9998};
+  const packed=composeEvidenceContextV2([evidence]);
+  assert.doesNotMatch(packed.context,/\(score:/);
+  assert.match(packed.context,/^\[1\].*source: guide.pdf/);
+  assert.equal(packed.context,renderCanonicalEvidenceContext(packed.includedEvidence));
+  assert.equal(packed.includedEvidence[0].rerankScore,.9998);
+  assert.equal(packed.includedEvidence[0].retrievalScore,.9);
+  assert.equal(evidence.rerankScore,.9998);
 });
 
 test('context composer never sends quarantined evidence to generation', () => {

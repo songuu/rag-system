@@ -8,7 +8,7 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 const guard = fileURLToPath(new URL('./check-standalone-traces.mjs', import.meta.url));
-const requiredRoutes = ['document-search', 'ask', 'pipeline', 'mirofish/graph'];
+const requiredRoutes = ['document-search', 'ask', 'pipeline', 'mirofish/graph', 'mcp', 'knowledge-bases/[corpusId]/preview'];
 
 function fixture(t) {
   const parent = fs.realpathSync(os.tmpdir());
@@ -210,3 +210,12 @@ for (const kind of ['lowercase-dotenv', 'uppercase-dotenv', 'linked-data-parent'
     assert.equal(fs.existsSync(path.join(artifact, 'SYNTHETIC_START_MARKER')), false);
   });
 }
+
+
+for(const [route,directory] of [['mcp','core'],['knowledge-bases/[corpusId]/preview','multimodal']])
+  test(`${route} rejects raw source references even before standalone copy`,t=>{
+    const f=fixture(t),trace=f.writeTrace(route,[]);
+    const source=path.join(f.root,'src/lib/rag',directory,'private.ts');
+    f.writeTrace(route,[path.relative(path.dirname(trace),source)]);
+    rejected(f.run(),/raw source\/test files/);
+  });

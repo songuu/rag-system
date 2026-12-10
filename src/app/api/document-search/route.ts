@@ -16,6 +16,7 @@ import {
 } from '@/lib/elasticsearch/config';
 import { searchElasticsearchLexical } from '@/lib/elasticsearch/lexical-index';
 import { getEmbeddingConfigSummary } from '@/lib/embedding-config';
+import { hydrateEmbeddingIndex } from '@/lib/embedding-index-persistence';
 import { getMilvusInstance, type MilvusConfig } from '@/lib/milvus-client';
 import { getMilvusConnectionConfig } from '@/lib/milvus-config';
 import { retrieveMilvusElasticsearch } from '@/lib/rag/retrieval/milvus-elasticsearch-fusion';
@@ -27,13 +28,22 @@ import {
 import { assertVectorSearchReady, VectorIndexBuildingError } from '@/lib/rag/vector-ingest-state';
 import { redactErrorForLog } from '@/lib/security/error-redaction';
 import { getUnifiedPublicationWriteBlock } from '@/lib/security/unified-publication-write-guard';
+import { PublicationRetrievalPolicyError, PublicationLexicalProfileUnavailableError, parsePublicationRetrievalPolicy, resolvePublicationRetrievalPolicy } from '@/lib/documents/publication-retrieval-policy';
+import { resolveKnowledgeConfig, knowledgeConfigIdentity, assertKnowledgeConfigPrecondition } from '@/lib/knowledge/config-resolver';
+import { KnowledgeConfigError } from '@/lib/knowledge/config-store';
+import { admitSearchRetrievalRecord, type SearchRetrievalRecordExecution, type RetrievalRecordScheduleState } from '@/lib/documents/retrieval-record-runtime';
+import { retrievalRecordsEnabled } from '@/lib/documents/retrieval-record';
+import type { PublicationSearchObservation } from '@/lib/documents/publication-search-runtime';
 import {
   REQUEST_LIMITS,
+  RequestValidationError,
   readJsonObjectWithLimit,
 } from '@/lib/security/request-validation';
 import {
   RagSecurityError,
   resolveRagSecurityContext,
+  assertCapability,
+  type RagSecurityContext,
 } from '@/lib/security/request-context';
 import {
   buildScopedMilvusSearchOptions,
@@ -50,6 +60,47 @@ export const runtime = 'nodejs';
 export async function POST(request: NextRequest) {
   const requestId = resolveRequestId(request);
   const startedAt = Date.now();
+  const executionState: { current: SearchRetrievalRecordExecution | null } = { current: null };
+  let resultCount: number | null = null;
+  let failureCode: 'SEARCH_FAILED' | 'SEARCH_CONFIGURATION_UNAVAILABLE' | 'SEARCH_REJECTED' = 'SEARCH_FAILED';
+  const cancelled = () => executionState.current?.observe({ kind: 'interruption', reason: 'cancelled' });
+  request.signal.addEventListener('abort', cancelled, { once: true });
+  let response: NextResponse;
+  try {
+    response = await executeDocumentSearch(request, requestId, startedAt, {
+      authorized(context) {
+        try {
+          executionState.current = admitSearchRetrievalRecord({ authorization: { actorId: context.actorId, tenantId: context.tenantId,
+            corpusId: context.corpusId, role: context.role, accessMode: context.accessMode, requestId: context.requestId,
+            ...(context.apiCredentialId ? { apiCredentialId: context.apiCredentialId } : {}) }, correlationRequestId: requestId, startedAt });
+          if (request.signal.aborted) cancelled();
+        } catch { /* Optional history cannot reject an authorized search. */ }
+      },
+      configured(identity) { executionState.current?.setConfig(identity); },
+      observed(value) { executionState.current?.observe(value); },
+      succeeded(count) { resultCount = count; },
+      configurationFailed() { failureCode = 'SEARCH_CONFIGURATION_UNAVAILABLE'; },
+    });
+  } finally { request.signal.removeEventListener('abort', cancelled); }
+  let recordState: RetrievalRecordScheduleState = { state: retrievalRecordsEnabled(process.env) ? 'unavailable' : 'disabled' };
+  const execution = executionState.current;
+  try { if (execution) recordState = execution.seal({ succeeded: response.ok, resultCount,
+    failureCode: response.status < 500 && !response.ok ? 'SEARCH_REJECTED' : failureCode }); }
+  catch { recordState = { state: 'unavailable', ...(execution ? { executionId: execution.executionId } : {}) }; }
+  response.headers.set('x-rag-retrieval-record-state', recordState.state);
+  if (recordState.executionId) response.headers.set('x-rag-retrieval-execution-id', recordState.executionId);
+  return response;
+}
+
+interface SearchRecordHooks {
+  authorized(context: RagSecurityContext): void;
+  configured(identity: { source: 'active' | 'legacy'; revision: string | null; configDigest: string; indexFingerprint: string }): void;
+  observed(value: PublicationSearchObservation): void;
+  succeeded(count: number): void;
+  configurationFailed(): void;
+}
+
+async function executeDocumentSearch(request: NextRequest, requestId: string, startedAt: number, records: SearchRecordHooks): Promise<NextResponse> {
   try {
     const raw = await readJsonObjectWithLimit(request, REQUEST_LIMITS.askJsonBytes);
     const searchRequest = parseDocumentSearchRequest(raw);
@@ -58,20 +109,43 @@ export async function POST(request: NextRequest) {
       requestedCorpusId: typeof raw.corpusId === 'string' ? raw.corpusId : undefined,
       requestIdFactory: () => requestId,
     });
+    if (searchRequest.retrievalPolicy) {
+      await resolveRagSecurityContext(request, { capability: 'manage-runtime',
+        requestedCorpusId: securityContext.corpusId, requestIdFactory: () => requestId });
+      if (process.env.RAG_UNIFIED_PUBLICATION_MODE?.trim().toLowerCase() !== 'active') {
+        return failureResponse(422, 'PUBLICATION_TUNING_UNAVAILABLE', '检索调参需要统一发布模式。', requestId);
+      }
+    }
+    records.authorized(securityContext);
     if (getUnifiedPublicationWriteBlock()) {
       if (process.env.RAG_UNIFIED_PUBLICATION_MODE?.trim().toLowerCase() !== 'active') {
         return failureResponse(503, 'PUBLICATION_READ_UNAVAILABLE', '统一发布检索暂不可用。', requestId);
       }
       // The active branch obtains a single PG-issued view and reads only its
       // exact physical generations. Failure never falls back to legacy data.
+      const scope = createRetrievalScope({ tenantId: securityContext.tenantId, corpusId: securityContext.corpusId, enforceIsolation: true });
+      const knowledgeConfig = await resolveKnowledgeConfig(scope);
+      records.configured(knowledgeConfigIdentity(knowledgeConfig));
+      assertKnowledgeConfigPrecondition(knowledgeConfig, request.headers.get('x-rag-knowledge-config-revision'));
+      const active = knowledgeConfig.source === 'active' ? knowledgeConfig.config.retrieval : null;
+      if (active && ((raw.topK !== undefined && raw.topK !== active.topK)
+        || (raw.strategy !== undefined && raw.strategy !== active.strategy)
+        || (raw.retrieval !== undefined && JSON.stringify(parsePublicationRetrievalPolicy(raw.retrieval, active.topK)) !== JSON.stringify(active.policy)))) {
+        throw new KnowledgeConfigError('KNOWLEDGE_CONFIG_UNSUPPORTED');
+      }
+      const effective = active ? { ...searchRequest, topK: active.topK, strategy: active.strategy, retrievalPolicy: active.policy } : searchRequest;
       const { searchPublishedDocuments } = await import('@/lib/documents/publication-search-runtime');
-      const result = await searchPublishedDocuments({ ...searchRequest, signal: request.signal,
-        scope: createRetrievalScope({ tenantId: securityContext.tenantId, corpusId: securityContext.corpusId,
-          enforceIsolation: true }) });
-      return NextResponse.json({ success: true, query: searchRequest.query, strategy: searchRequest.strategy,
-        results: presentDocumentSearchEvidence(result.evidence), count: result.evidence.length,
+      const result = await searchPublishedDocuments({ ...effective, signal: request.signal, scope, knowledgeConfig, security:securityContext,
+        onObservation: records.observed });
+      records.succeeded(result.evidence.length);
+      return NextResponse.json({ success: true, query: searchRequest.query, strategy: effective.strategy,
+        knowledgeConfig: knowledgeConfigIdentity(knowledgeConfig),
+        results: presentDocumentSearchEvidence(result.evidence, true), count: result.evidence.length,
         diagnostics: result.diagnostics, elapsedMs: Date.now() - startedAt, requestId },
       { headers: { 'Cache-Control': 'no-store' } });
+    }
+    if(searchRequest.metadataFilter!==undefined){
+      return failureResponse(422,'METADATA_FILTER_UNSUPPORTED','元数据过滤需要统一发布模式。',requestId);
     }
     if (isVectorBackendDisabled()) {
       return failureResponse(503, VECTOR_BACKEND_DISABLED_CODE, VECTOR_BACKEND_DISABLED_MESSAGE, requestId);
@@ -103,6 +177,7 @@ export async function POST(request: NextRequest) {
       documentId: searchRequest.documentId,
       fileTypeDocumentIds,
       scope,
+      signal: request.signal,
     });
     const retrieveLexical = () => retrieveLexicalEvidence({
       query: searchRequest.query,
@@ -110,6 +185,7 @@ export async function POST(request: NextRequest) {
       documentId: searchRequest.documentId,
       fileTypeDocumentIds,
       scope,
+      signal: request.signal,
     });
 
     let evidence: RagEvidence[];
@@ -164,9 +240,17 @@ export async function POST(request: NextRequest) {
       requestId,
     });
   } catch (error) {
+    if (error instanceof KnowledgeConfigError && error.status >= 500) records.configurationFailed();
+    if (error instanceof KnowledgeConfigError || error instanceof RequestValidationError) return failureResponse(error.status, error.code, error.message, requestId, {'Cache-Control':'no-store'});
     console.error(`[Document Search API] requestId=${requestId}`, redactErrorForLog(error));
     if (error instanceof RagSecurityError) {
       return NextResponse.json({ success: false, ...error.toResponseBody() }, { status: error.status });
+    }
+    if (error instanceof PublicationRetrievalPolicyError) {
+      return failureResponse(error.status, error.code, '检索参数无效或评分阶段尚未支持。', requestId, { 'Cache-Control': 'no-store' });
+    }
+    if (error instanceof PublicationLexicalProfileUnavailableError) {
+      return failureResponse(error.status, error.code, '当前发布版本没有中文分词子字段，请先构建新代际。', requestId, {'Cache-Control':'no-store'});
     }
     if (error instanceof VectorIndexBuildingError) {
       return failureResponse(error.status, error.code, error.message, requestId, {
@@ -186,13 +270,42 @@ export async function POST(request: NextRequest) {
   }
 }
 
+/** Read-only capability discovery; contains no backend coordinates or credentials. */
+export async function GET(request: NextRequest) {
+  const requestId = resolveRequestId(request);
+  try {
+    const context = await resolveRagSecurityContext(request, { capability: 'query', requestIdFactory: () => requestId });
+    const unified = process.env.RAG_UNIFIED_PUBLICATION_MODE?.trim().toLowerCase() === 'active';
+    const knowledgeConfig = unified ? await resolveKnowledgeConfig({ tenantId: context.tenantId, corpusId: context.corpusId }) : null;
+    if (knowledgeConfig) assertKnowledgeConfigPrecondition(knowledgeConfig, request.headers.get('x-rag-knowledge-config-revision'));
+    const active = knowledgeConfig?.source === 'active' ? knowledgeConfig.config.retrieval : null;
+    let canTune = false;
+    if (unified && !active) {
+      try { assertCapability(context, 'manage-runtime'); canTune = true; }
+      catch (error) { if (!(error instanceof RagSecurityError)) throw error; }
+    }
+    return NextResponse.json({ success: true, unified,
+      canTune,
+      ...(unified ? { policy: active?.policy ?? resolvePublicationRetrievalPolicy(process.env, 1) ?? parsePublicationRetrievalPolicy({}, 12),
+        topK: active?.topK ?? 12, strategy: active?.strategy ?? 'hybrid',
+        ...(knowledgeConfig ? { knowledgeConfig: knowledgeConfigIdentity(knowledgeConfig) } : {}) } : {}) },
+      { headers: { 'Cache-Control': 'no-store' } });
+  } catch (error) {
+    if (error instanceof KnowledgeConfigError || error instanceof RequestValidationError) return failureResponse(error.status, error.code, error.message, requestId, {'Cache-Control':'no-store'});
+    if (error instanceof RagSecurityError) return NextResponse.json({success:false,...error.toResponseBody()}, {status:error.status,headers:{'Cache-Control':'no-store'}});
+    return failureResponse(503, 'PUBLICATION_CONFIGURATION_UNAVAILABLE', '检索配置暂不可用。', requestId, {'Cache-Control':'no-store'});
+  }
+}
+
 async function retrieveDenseEvidence(input: {
   query: string;
   topK: number;
   documentId?: string;
   fileTypeDocumentIds?: string[];
   scope: RagRetrievalScope;
+  signal?: AbortSignal;
 }): Promise<RagEvidence[]> {
+  await hydrateEmbeddingIndex();
   const config = defaultMilvusConfig();
   const milvus = getMilvusInstance(config);
   await milvus.connect();
@@ -202,7 +315,9 @@ async function retrieveDenseEvidence(input: {
     dimension,
     getEmbeddingConfigSummary().model
   );
-  const embedding = await generateQueryEmbedding(input.query, embeddingModel);
+  const embedding = await generateQueryEmbedding(input.query, embeddingModel, {
+    signal: input.signal,
+  });
   const options = applyDocumentTypeToMilvusOptions(
     buildScopedMilvusSearchOptions(input.scope, { threshold: 0 }), input.fileTypeDocumentIds
   );
@@ -223,6 +338,7 @@ async function retrieveLexicalEvidence(input: {
   documentId?: string;
   fileTypeDocumentIds?: string[];
   scope: RagRetrievalScope;
+  signal?: AbortSignal;
 }): Promise<RagEvidence[]> {
   const config = getElasticsearchRuntimeConfig();
   const client = await getElasticsearchClient(config);
@@ -236,6 +352,7 @@ async function retrieveLexicalEvidence(input: {
     topK: input.topK,
     laneId: 'document-search',
     scope: input.scope,
+    signal: input.signal,
     documentId: input.documentId,
     documentIds: input.fileTypeDocumentIds,
     includeHighlights: true,

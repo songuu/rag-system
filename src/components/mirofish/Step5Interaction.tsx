@@ -1,4 +1,6 @@
 'use client';
+
+import { ragAuthFetch as fetch } from '@/lib/security/auth-client';
 import React, { useEffect, useRef, useState } from 'react';
 import ReactMarkdown from 'react-markdown';
 import { useMiroFishLocale } from '@/components/mirofish/MiroFishLocaleProvider';

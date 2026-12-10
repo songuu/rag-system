@@ -1,0 +1,232 @@
+{
+  "drill": {
+    "profile": "t14a-local-drill/v1",
+    "status": "passed",
+    "namespace": "t14a_45c209851727dc75",
+    "backupId": "t14a_38e0bcfc995f2b15be5f7ea63bec96ad",
+    "migrations": 31,
+    "backupMs": 4434.945800000001,
+    "restoreMs": 19074.131999999998,
+    "elapsedMs": 40994.6395,
+    "tables": 49,
+    "sequences": 2,
+    "inventoryRows": 76,
+    "targetGuardRejections": [
+      0,
+      1,
+      2,
+      3
+    ],
+    "legacyRefused": true,
+    "usedSequenceTested": true,
+    "verified": {
+      "encryptedCredentialReadback": true,
+      "externalKeyReferences": true,
+      "allTableAndSequenceDigests": true,
+      "fullDenseAndLexicalPayloads": true,
+      "originalChunkBytes": 1048583,
+      "originalChunkCount": 5,
+      "citationContent": true,
+      "documentVersion": true,
+      "historyGenerationCount": 2,
+      "withdrawalInvisible": true,
+      "allowedAcl": true,
+      "disabledPrincipal": true,
+      "deniedAclAbsent": true,
+      "ownerOnlyRecovery": true,
+      "physicalIdsRemapped": true
+    },
+    "sourceResources": [
+      {
+        "collectionName": "codex_t14a_source_111218d76e6a713a1b816d6f",
+        "indexName": "codex-generation-seal-ba154a62f630f46eb45b631a51c32da5",
+        "marker": "cead5b470e1b57d5ea6ff129782776c66bc3b89573ac41e28ede0e09bb8f234d",
+        "collectionId": "470367957800839676",
+        "indexUuid": "XPNqza1VRVWdsupgOuONIg",
+        "documentId": "active-doc",
+        "generation": "1",
+        "contentVersion": "sha256:e2c7b40b3b4cb31855e313e0e9b3c4bd4bd3e8bf5afd50c19a1634d5bf6cacda"
+      },
+      {
+        "collectionName": "codex_t14a_source_c8b129ac612e4abe13e42b3b",
+        "indexName": "codex-generation-seal-7e2c744c2c47b10d0670d2b8cdf087e8",
+        "marker": "5cf573034efa924acf4902323214b0e99d9a7ee38933d264822542e750526789",
+        "collectionId": "470367957800841028",
+        "indexUuid": "Ddr0D_yjSD-e9A9_2YV63Q",
+        "documentId": "active-doc",
+        "generation": "2",
+        "contentVersion": "sha256:f1e16ef2283c1e39a29a1ebe05f40baf3ca52e501a87d184750b22d894f87d18"
+      },
+      {
+        "collectionName": "codex_t14a_source_9ddba812b59c406260259616",
+        "indexName": "codex-generation-seal-1adce55577d299e29036cca1b3b22f70",
+        "marker": "ec16845ff684c119dcadebfd6cc31741b65fca6f888fd6613928f3244bfbd7d7",
+        "collectionId": "470367957800842380",
+        "indexUuid": "cMYFNSLBShmNmnRJ-t2WWQ",
+        "documentId": "withdrawn-doc",
+        "generation": "1",
+        "contentVersion": "sha256:587e27f352d115646e2a2c447a887625dfe2a1dbbed96b381609b1340146bb7c"
+      }
+    ],
+    "restoredResources": [
+      {
+        "sourceCollection": "codex_t14a_source_111218d76e6a713a1b816d6f",
+        "sourceCollectionId": "470367957800839676",
+        "sourceIndex": "codex-generation-seal-ba154a62f630f46eb45b631a51c32da5",
+        "sourceIndexUuid": "XPNqza1VRVWdsupgOuONIg",
+        "collectionName": "codex_t14a_45c209851727dc75_0",
+        "indexName": "codex-t14a-45c209851727dc75-0",
+        "ownerMarker": "t14a-owner:t14a_45c209851727dc75:bbd54126a2b600636fecf05be0d799f0",
+        "collectionId": "470367957800843777",
+        "indexUuid": "5gFThI7MQh2gQmgpS_yUfQ",
+        "datasetDigest": "sha256:0cc363bc52892a0b82ab4d128d92355d9b8e01ff0cdacec59111d9d0c1a51197",
+        "verificationDigest": "sha256:8bae02d2b59bc29645e2fb18502c894807a8c94a0d619ca3637c7d2dacbce058",
+        "verified": true,
+        "productionCapable": false
+      },
+      {
+        "sourceCollection": "codex_t14a_source_c8b129ac612e4abe13e42b3b",
+        "sourceCollectionId": "470367957800841028",
+        "sourceIndex": "codex-generation-seal-7e2c744c2c47b10d0670d2b8cdf087e8",
+        "sourceIndexUuid": "Ddr0D_yjSD-e9A9_2YV63Q",
+        "collectionName": "codex_t14a_45c209851727dc75_1",
+        "indexName": "codex-t14a-45c209851727dc75-1",
+        "ownerMarker": "t14a-owner:t14a_45c209851727dc75:bbd54126a2b600636fecf05be0d799f0",
+        "collectionId": "470367957800845138",
+        "indexUuid": "65xJTmMWQqmJT_IaWwzxLA",
+        "datasetDigest": "sha256:801bbeb4f55acbe62379da3e176ab364eb99ca07c91d3056dc014f84cb6bb6b3",
+        "verificationDigest": "sha256:26321d6de73492b9af577f7fc024bfc1f879e9ff8c3d418702cf62bccb05c14c",
+        "verified": true,
+        "productionCapable": false
+      },
+      {
+        "sourceCollection": "codex_t14a_source_9ddba812b59c406260259616",
+        "sourceCollectionId": "470367957800842380",
+        "sourceIndex": "codex-generation-seal-1adce55577d299e29036cca1b3b22f70",
+        "sourceIndexUuid": "cMYFNSLBShmNmnRJ-t2WWQ",
+        "collectionName": "codex_t14a_45c209851727dc75_2",
+        "indexName": "codex-t14a-45c209851727dc75-2",
+        "ownerMarker": "t14a-owner:t14a_45c209851727dc75:bbd54126a2b600636fecf05be0d799f0",
+        "collectionId": "470367957800846511",
+        "indexUuid": "F2c6QlslRI2nWZa-354i8A",
+        "datasetDigest": "sha256:aec29b0ae86fd27390a053acbb18041cdf2f2f3228de8fde2ea81060b0776d3f",
+        "verificationDigest": "sha256:f304590c5b1a9b0cd9aab788c8b215c2034ccb5fbab6d57693c0ac3183a35226",
+        "verified": true,
+        "productionCapable": false
+      }
+    ],
+    "cleanup": [
+      {
+        "collectionName": "codex_t14a_source_111218d76e6a713a1b816d6f",
+        "indexName": "codex-generation-seal-ba154a62f630f46eb45b631a51c32da5",
+        "absent": true
+      },
+      {
+        "collectionName": "codex_t14a_source_c8b129ac612e4abe13e42b3b",
+        "indexName": "codex-generation-seal-7e2c744c2c47b10d0670d2b8cdf087e8",
+        "absent": true
+      },
+      {
+        "collectionName": "codex_t14a_source_9ddba812b59c406260259616",
+        "indexName": "codex-generation-seal-1adce55577d299e29036cca1b3b22f70",
+        "absent": true
+      },
+      {
+        "collectionName": "codex_t14a_45c209851727dc75_0",
+        "indexName": "codex-t14a-45c209851727dc75-0",
+        "absent": true
+      },
+      {
+        "collectionName": "codex_t14a_45c209851727dc75_1",
+        "indexName": "codex-t14a-45c209851727dc75-1",
+        "absent": true
+      },
+      {
+        "collectionName": "codex_t14a_45c209851727dc75_2",
+        "indexName": "codex-t14a-45c209851727dc75-2",
+        "absent": true
+      }
+    ],
+    "containerRemoved": true,
+    "testKeysDestroyed": true,
+    "productionActivated": false
+  },
+  "resourceAbsence": {
+    "profile": "t14a-owned-resource-absence/v1",
+    "pairs": [
+      {
+        "collectionName": "codex_t14a_source_3efe5c5daeba4373b2a21508",
+        "indexName": "codex-generation-seal-e1a3f1447e47952f996205d2481b1cb7",
+        "absent": true
+      },
+      {
+        "collectionName": "codex_t14a_source_133032babc3a0c68edbdf361",
+        "indexName": "codex-generation-seal-c60b4dfa6b3d1c7faf3af5975d336efe",
+        "absent": true
+      },
+      {
+        "collectionName": "codex_t14a_source_c387ae7f855b98d213260568",
+        "indexName": "codex-generation-seal-5ead9ce9790fcbcbd31a18039e7b1b86",
+        "absent": true
+      },
+      {
+        "collectionName": "codex_t14a_a33149158ceeff50_0",
+        "indexName": "codex-t14a-a33149158ceeff50-0",
+        "absent": true
+      },
+      {
+        "collectionName": "codex_t14a_a33149158ceeff50_1",
+        "indexName": "codex-t14a-a33149158ceeff50-1",
+        "absent": true
+      },
+      {
+        "collectionName": "codex_t14a_a33149158ceeff50_2",
+        "indexName": "codex-t14a-a33149158ceeff50-2",
+        "absent": true
+      },
+      {
+        "collectionName": "codex_t14a_source_111218d76e6a713a1b816d6f",
+        "indexName": "codex-generation-seal-ba154a62f630f46eb45b631a51c32da5",
+        "absent": true
+      },
+      {
+        "collectionName": "codex_t14a_source_c8b129ac612e4abe13e42b3b",
+        "indexName": "codex-generation-seal-7e2c744c2c47b10d0670d2b8cdf087e8",
+        "absent": true
+      },
+      {
+        "collectionName": "codex_t14a_source_9ddba812b59c406260259616",
+        "indexName": "codex-generation-seal-1adce55577d299e29036cca1b3b22f70",
+        "absent": true
+      },
+      {
+        "collectionName": "codex_t14a_45c209851727dc75_0",
+        "indexName": "codex-t14a-45c209851727dc75-0",
+        "absent": true
+      },
+      {
+        "collectionName": "codex_t14a_45c209851727dc75_1",
+        "indexName": "codex-t14a-45c209851727dc75-1",
+        "absent": true
+      },
+      {
+        "collectionName": "codex_t14a_45c209851727dc75_2",
+        "indexName": "codex-t14a-45c209851727dc75-2",
+        "absent": true
+      },
+      {
+        "collectionName": "codex_t14a_source_212192fc0ec69a1163282d25",
+        "indexName": "codex-generation-seal-f0a3bb82213bfa25c9712eab1495338f",
+        "absent": true
+      },
+      {
+        "collectionName": "codex_t14a_source_309d62ff9a167b54ee33e6aa",
+        "indexName": "codex-generation-seal-05a6491f449ec226b649c2def352cb80",
+        "absent": true
+      }
+    ],
+    "pairCount": 14,
+    "allAbsent": true,
+    "ownedContainersAbsent": true
+  }
+}

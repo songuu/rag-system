@@ -434,7 +434,8 @@ function listAllSessions(): SessionMetadata[] {
   const fullPath = ensureDataDir();
   const sessions: SessionMetadata[] = [];
   let files: string[];
-  try { files = fs.readdirSync(fullPath); } catch { return unsafeSessionStorage(); }
+  // Session files are runtime state, never deployment assets.
+  try { files = fs.readdirSync(/*turbopackIgnore: true*/ fullPath); } catch { return unsafeSessionStorage(); }
   
   for (const file of files) {
     if (!file.endsWith('.json')) continue;

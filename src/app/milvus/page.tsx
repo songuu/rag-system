@@ -1,5 +1,7 @@
 'use client';
 
+import { ragAuthFetch as fetch } from '@/lib/security/auth-client';
+
 import React, { useState, useEffect, useCallback, useRef, useMemo } from 'react';
 import Link from 'next/link';
 import { resolveEmbeddingModelSelection } from './embedding-model-selection';
@@ -105,7 +107,8 @@ const RECOMMENDED_EMBEDDING_MODELS = [
   { name: 'bge-large', description: 'BGE 中英双语', dimension: 1024, size: '1.3 GB' },
   { name: 'mxbai-embed-large', description: '大型高精度嵌入', dimension: 1024, size: '669 MB' },
   { name: 'snowflake-arctic-embed', description: 'Snowflake 嵌入', dimension: 1024, size: '669 MB' },
-  { name: 'qwen3-embedding', description: 'Qwen3 嵌入', dimension: 1024, size: '1.2 GB' },
+  { name: 'qwen3-embedding', description: 'Qwen3 8B 嵌入', dimension: 4096, size: '4.4 GB' },
+  { name: 'qwen3-embedding:0.6b', description: 'Qwen3 0.6B 嵌入', dimension: 1024, size: '639 MB' },
   // SiliconFlow 云端模型
   { name: 'BAAI/bge-m3', description: 'SiliconFlow BGE-M3', dimension: 1024, size: '云端' },
   { name: 'BAAI/bge-large-zh-v1.5', description: 'SiliconFlow BGE 中文', dimension: 1024, size: '云端' },
@@ -279,7 +282,7 @@ export default function MilvusPage() {
 
   // 加载状态
   const loadStatus = useCallback(() => {
-    return fetch('/rag-api/milvus?action=status')
+    return fetch('/rag-api/milvus?action=status', { cache: 'no-store' })
       .then(response => response.json())
       .then((data) => {
         if (!mountedRef.current) return;
@@ -403,7 +406,9 @@ export default function MilvusPage() {
     // SiliconFlow Qwen3 系列
     if (baseName.includes('qwen3-embedding-8b')) return 4096;
     if (baseName.includes('qwen3-embedding-4b')) return 2560;
-    if (baseName.includes('qwen3-embedding')) return 1024;
+    if (modelName.toLowerCase().includes('qwen3-embedding:0.6b') || baseName.includes('qwen3-embedding-0.6b')) return 1024;
+    if (modelName.toLowerCase().includes('qwen3-embedding:4b') || baseName.includes('qwen3-embedding-4b')) return 2560;
+    if (baseName.includes('qwen3-embedding-8b') || baseName.includes('qwen3-embedding')) return 4096;
     
     // BGE 系列
     if (baseName.includes('bge-m3') || baseName.includes('baai/bge-m3')) return 1024;
@@ -1143,7 +1148,7 @@ export default function MilvusPage() {
                   <div className="flex items-center justify-between mb-3">
                     <span className="text-2xl font-bold text-white">{selectedEmbeddingModel}</span>
                     <span className="px-3 py-1 bg-orange-500/20 text-orange-400 rounded-full text-sm font-medium">
-                      {embeddingModels.find(m => m.name === selectedEmbeddingModel) ? '已安装' : '推荐'}
+                      {embeddingModels.some(m => m.name.replace(/:latest$/i, '').toLowerCase() === selectedEmbeddingModel.replace(/:latest$/i, '').toLowerCase()) ? '已安装' : '推荐'}
                     </span>
                   </div>
 
@@ -1152,15 +1157,15 @@ export default function MilvusPage() {
                     <div className="bg-black/20 rounded-lg p-3">
                       <div className="text-xs text-gray-400">维度</div>
                       <div className="text-lg font-bold text-white">
-                        {RECOMMENDED_EMBEDDING_MODELS.find(m => m.name === selectedEmbeddingModel)?.dimension || stats?.embeddingDimension || 768}
+                        {getModelDimension(selectedEmbeddingModel)}
                       </div>
                     </div>
                     <div className="bg-black/20 rounded-lg p-3">
                       <div className="text-xs text-gray-400">大小</div>
                       <div className="text-lg font-bold text-white">
-                        {RECOMMENDED_EMBEDDING_MODELS.find(m => m.name === selectedEmbeddingModel)?.size ||
-                          (embeddingModels.find(m => m.name === selectedEmbeddingModel) ?
-                            formatSize(embeddingModels.find(m => m.name === selectedEmbeddingModel)!.size) : 'N/A')}
+                        {(() => { const n = selectedEmbeddingModel.replace(/:latest$/i, '').toLowerCase(); const inst = embeddingModels.find(m => m.name.replace(/:latest$/i, '').toLowerCase() === n); return (inst && inst.size > 0 ? formatSize(inst.size) : RECOMMENDED_EMBEDDING_MODELS.find(m => m.name.toLowerCase() === n)?.size) || 'N/A'; })()}
+
+
                       </div>
                     </div>
                   </div>
@@ -1217,12 +1222,12 @@ export default function MilvusPage() {
                       {config && (
                         <div className="grid grid-cols-2 gap-2 text-sm">
                           <div className="bg-black/20 rounded-lg px-3 py-2">
-                            <span className="text-gray-400">地址:</span>
-                            <span className="text-white ml-2 font-mono">{config.address}</span>
+                            <span className="text-gray-400 whitespace-nowrap">地址:</span>
+                            <span className="text-white ml-2 font-mono break-all">{config.address || '本地受管实例'}</span>
                           </div>
                           <div className="bg-black/20 rounded-lg px-3 py-2">
-                            <span className="text-gray-400">集合:</span>
-                            <span className="text-white ml-2 font-mono">{config.collectionName}</span>
+                            <span className="text-gray-400 whitespace-nowrap">集合:</span>
+                            <span className="text-white ml-2 font-mono break-all">{config.collectionName}</span>
                           </div>
                         </div>
                       )}
@@ -1241,7 +1246,7 @@ export default function MilvusPage() {
                       ) : (
                         <>
                           <button
-                            onClick={loadStatus}
+                            onClick={() => { setLoading(true); void loadStatus(); }}
                             disabled={loading}
                             className="flex-1 px-4 py-2.5 bg-blue-600 hover:bg-blue-700 text-white font-medium rounded-xl transition-all disabled:opacity-50"
                           >
@@ -1277,13 +1282,13 @@ export default function MilvusPage() {
               </h3>
               <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
                 {providerRecommendedEmbeddingModels.map(model => {
-                  const isInstalled = embeddingModels.some(m => m.name === model.name);
-                  const isSelected = selectedEmbeddingModel === model.name;
+                  const installedMatch = embeddingModels.find(m => m.name.replace(/:latest$/i, '').toLowerCase() === model.name.replace(/:latest$/i, '').toLowerCase()); const isInstalled = Boolean(installedMatch);
+                  const isSelected = selectedEmbeddingModel.replace(/:latest$/i, '').toLowerCase() === model.name.replace(/:latest$/i, '').toLowerCase();
 
                   return (
                     <div
                       key={model.name}
-                      onClick={() => isInstalled && setSelectedEmbeddingModel(model.name)}
+                      onClick={() => isInstalled && setSelectedEmbeddingModel(installedMatch!.name)}
                       className={`rounded-xl p-4 border transition-all ${isSelected
                         ? 'bg-orange-500/20 border-orange-500/50 cursor-default'
                         : isInstalled

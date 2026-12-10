@@ -8,6 +8,9 @@ import {
   EntityType,
 } from '@/lib/adaptive-entity-rag';
 import { getMilvusInstance, MilvusVectorStore, getModelDimension } from '@/lib/milvus-client';
+import { getConfigSummary } from '@/lib/model-config';
+import { getEmbeddingConfigSummary } from '@/lib/embedding-config';
+import { hydrateEmbeddingIndex } from '@/lib/embedding-index-persistence';
 import { 
   vectorizeAndInsert, 
   DocumentInput,
@@ -23,19 +26,22 @@ const ADAPTIVE_RAG_COLLECTION = 'adaptive_entity_rag_docs';
 // 独立的上传目录
 const UPLOAD_DIR = path.join(process.cwd(), 'adaptive-rag-uploads');
 
-// 单例实例缓存
-let ragInstance: AdaptiveEntityRAG | null = null;
+// 按配置键缓存实例
+const ragInstances = new Map<string, AdaptiveEntityRAG>();
 let milvusInstance: MilvusVectorStore | null = null;
+let milvusInstanceDimension: number | null = null;
 
 // 获取独立的 Milvus 实例
-async function getAdaptiveMilvus(embeddingModel: string = DEFAULT_EMBEDDING_MODEL): Promise<MilvusVectorStore> {
-  const dimension = getModelDimension(embeddingModel) || 768;
-  
-  if (!milvusInstance) {
+async function getAdaptiveMilvus(embeddingModel?: string): Promise<MilvusVectorStore> {
+  const effectiveModel = embeddingModel || getEmbeddingConfigSummary().model || DEFAULT_EMBEDDING_MODEL;
+  const dimension = getModelDimension(effectiveModel) || 768;
+
+  if (!milvusInstance || milvusInstanceDimension !== dimension) {
     milvusInstance = getMilvusInstance({
       collectionName: ADAPTIVE_RAG_COLLECTION,
       embeddingDimension: dimension,
     });
+    milvusInstanceDimension = dimension;
   }
   return milvusInstance;
 }
@@ -47,15 +53,34 @@ async function getRAGInstance(config?: {
   enableReranking?: boolean;
   similarityThreshold?: number;
 }): Promise<AdaptiveEntityRAG> {
-  if (!ragInstance || config) {
-    ragInstance = createAdaptiveEntityRAG({
-      ...config,
-      milvusCollection: ADAPTIVE_RAG_COLLECTION,
-    });
-    // 初始化（加载持久化数据）
-    await ragInstance.initialize();
+  await hydrateEmbeddingIndex();
+  const resolvedConfig = {
+    ...config,
+    llmModel: config?.llmModel || getConfigSummary().llmModel || DEFAULT_RUNTIME_MODELS.llm,
+    embeddingModel: config?.embeddingModel || getEmbeddingConfigSummary().model || DEFAULT_EMBEDDING_MODEL,
+  };
+  const cacheKey = JSON.stringify([
+    resolvedConfig.llmModel,
+    resolvedConfig.embeddingModel,
+    resolvedConfig.maxRetries ?? 3,
+    resolvedConfig.enableReranking ?? true,
+    resolvedConfig.similarityThreshold ?? 0.3,
+  ]);
+  const cached = ragInstances.get(cacheKey);
+  if (cached) {
+    return cached;
   }
-  return ragInstance;
+  const instance = createAdaptiveEntityRAG({
+    ...resolvedConfig,
+    milvusCollection: ADAPTIVE_RAG_COLLECTION,
+  });
+  await instance.initialize();
+  if (ragInstances.size >= 8) {
+    const oldestKey = ragInstances.keys().next().value;
+    if (oldestKey) ragInstances.delete(oldestKey);
+  }
+  ragInstances.set(cacheKey, instance);
+  return instance;
 }
 
 /**
@@ -423,7 +448,7 @@ export async function POST(request: NextRequest) {
       case 'reinitialize': {
         // 重新初始化实例
         const { llmModel, embeddingModel } = params;
-        ragInstance = null;
+        ragInstances.clear();
         milvusInstance = null;
         await getRAGInstance({ llmModel, embeddingModel });
         
@@ -552,6 +577,7 @@ export async function POST(request: NextRequest) {
           const milvus = await getAdaptiveMilvus(embeddingModel);
           await milvus.clearCollection();
           milvusInstance = null;
+          milvusInstanceDimension = null;
           
           return NextResponse.json({
             success: true,
@@ -594,7 +620,7 @@ export async function DELETE(request: NextRequest) {
 
     switch (action) {
       case 'clear-cache': {
-        ragInstance = null;
+        ragInstances.clear();
         return NextResponse.json({
           success: true,
           message: '缓存已清除',

@@ -1,5 +1,7 @@
 'use client';
 
+import { ragAuthFetch as fetch } from '@/lib/security/auth-client';
+
 import React, { useEffect, useRef, useState } from 'react';
 import { useParams, useRouter } from 'next/navigation';
 
@@ -47,8 +49,18 @@ export default function PreparePage() {
     let cancelled = false;
 
     async function start(): Promise<void> {
-      await fetch(`/rag-api/maic/prepare/${courseId}`, { method: 'POST' });
+      const resp = await fetch(`/rag-api/maic/prepare/${courseId}`, { method: 'POST' });
       if (cancelled) return;
+      if (!resp.ok) {
+        let message = `启动课程准备失败 (HTTP ${resp.status})`;
+        try {
+          const payload = await resp.json() as { error?: string };
+          if (payload?.error) message = payload.error;
+        } catch { /* ignore non-JSON body */ }
+        setError(message);
+        setCurrentStep('错误');
+        return;
+      }
       const es = new EventSource(`/rag-api/maic/prepare/${courseId}`);
       esRef.current = es;
       es.onmessage = ev => {

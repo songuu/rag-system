@@ -204,7 +204,10 @@ export const OLLAMA_EMBEDDING_MODELS = {
   'all-minilm': { dimension: 384 },
   'mxbai-embed-large': { dimension: 1024 },
   'snowflake-arctic-embed': { dimension: 1024 },
-  'qwen3-embedding': { dimension: 1024 },
+  'qwen3-embedding': { dimension: 4096 },
+  'qwen3-embedding:8b': { dimension: 4096 },
+  'qwen3-embedding:4b': { dimension: 2560 },
+  'qwen3-embedding:0.6b': { dimension: 1024 },
 } as const;
 
 /** OpenAI Embedding 模型维度映射 */
@@ -238,7 +241,8 @@ export function resolveEmbeddingModelDimension(modelName: string): number | unde
   const normalizedName = modelName.trim();
   if (!normalizedName) return undefined;
 
-  const exactDimension = ALL_EMBEDDING_DIMENSIONS[normalizedName];
+  const exactDimension = ALL_EMBEDDING_DIMENSIONS[normalizedName]
+    ?? NORMALIZED_EMBEDDING_DIMENSIONS.get(normalizedName.toLowerCase());
   if (exactDimension !== undefined) return exactDimension;
 
   const nameWithoutTag = normalizedName.replace(/:[^/:]+$/, '');

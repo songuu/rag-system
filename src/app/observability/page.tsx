@@ -1,5 +1,7 @@
 'use client';
 
+import { ragAuthFetch as fetch } from '@/lib/security/auth-client';
+
 import { useState, useEffect, useCallback } from 'react';
 import { ArrowLeft, BarChart3, Clock, CheckCircle, Coins, RefreshCw, Trash2, ThumbsUp, ThumbsDown } from 'lucide-react';
 import { Button } from '@/components/ui/button';
@@ -20,6 +22,7 @@ interface Trace {
   output?: unknown;
   observations: TraceObservation[];
   scores: Pick<Score, 'name' | 'value' | 'source' | 'comment'>[];
+  metadata?: Record<string, unknown>;
   userId?: string;
   sessionId?: string;
 }
@@ -74,6 +77,20 @@ export default function ObservabilityPage() {
     .finally(() => {
       if (!signal?.aborted) setIsLoading(false);
     }), []);
+
+  const selectTrace = (trace: Trace) => {
+    setSelectedTrace(trace);
+    if (trace.observations.length > 0) return;
+    void fetch(`/rag-api/traces/${encodeURIComponent(trace.id)}`)
+      .then(res => res.ok ? res.json() : null)
+      .then((detail) => {
+        if (detail?.success && detail.trace) {
+          setSelectedTrace(prev => prev?.id === trace.id ? detail.trace : prev);
+          setTraces(prev => prev.map(item => item.id === trace.id ? detail.trace : item));
+        }
+      })
+      .catch(() => undefined);
+  };
 
   const refreshTraces = () => {
     setIsLoading(true);
@@ -272,7 +289,7 @@ export default function ObservabilityPage() {
                           className={`border rounded-lg p-4 cursor-pointer transition-colors hover:bg-slate-50 ${
                             selectedTrace?.id === trace.id ? 'ring-2 ring-blue-500 bg-blue-50' : ''
                           }`}
-                          onClick={() => setSelectedTrace(trace)}
+                          onClick={() => selectTrace(trace)}
                         >
                           <div className="flex items-start justify-between mb-2">
                             <div className="flex-1">
@@ -295,7 +312,7 @@ export default function ObservabilityPage() {
                           <div className="flex items-center justify-between text-xs text-slate-500">
                             <div className="flex items-center space-x-4">
                               <span>{trace.observations.length} observations</span>
-                              <span>{getTotalTokens(trace.observations)} tokens</span>
+                              <span>{getTotalTokens(trace.observations) || Number(trace.metadata?.totalTokens ?? 0)} tokens</span>
                               {trace.scores.length > 0 && (
                                 <span>{trace.scores.length} scores</span>
                               )}

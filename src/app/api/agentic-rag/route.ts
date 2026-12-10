@@ -13,6 +13,8 @@ import {
   reconcileAgenticOllamaModels,
   type ResolvedAgenticModels,
 } from '@/lib/agentic-model-runtime';
+import { getEmbeddingConfigSummary } from '@/lib/embedding-config';
+import { hydrateEmbeddingIndex } from '@/lib/embedding-index-persistence';
 import { getMilvusConnectionConfig } from '@/lib/milvus-config';
 import {
   createModelRequestTimeoutFetch,
@@ -35,8 +37,8 @@ function getMilvusConfig() {
   };
 }
 
-// 全局单例
-let agenticRAGInstance: AgenticRAGSystem | null = null;
+// 按配置键缓存实例，避免每次请求重复初始化和丢失语义缓存
+const agenticRAGInstances = new Map<string, AgenticRAGSystem>();
 
 function getAgenticRAG(config?: {
   llmModel?: string;
@@ -44,20 +46,37 @@ function getAgenticRAG(config?: {
   fastLlmModel?: string;
   rerankerModel?: string;
 }): AgenticRAGSystem {
-  if (!agenticRAGInstance || config) {
-    const milvusConfig = getMilvusConfig();
-    agenticRAGInstance = new AgenticRAGSystem({
-      ollamaBaseUrl: OLLAMA_BASE_URL,
-      llmModel: config?.llmModel || DEFAULT_RUNTIME_MODELS.llm,
-      embeddingModel: config?.embeddingModel || DEFAULT_RUNTIME_MODELS.embedding,
-      fastLlmModel: config?.fastLlmModel,
-      rerankerModel: config?.rerankerModel,
-      milvusConfig,
-      enableHallucinationCheck: true,
-      enableSemanticCache: true,
-    });
+  const milvusConfig = getMilvusConfig();
+  const resolvedLlm = config?.llmModel || getConfigSummary().llmModel || DEFAULT_RUNTIME_MODELS.llm;
+  const resolvedEmbedding =
+    config?.embeddingModel || getEmbeddingConfigSummary().model || DEFAULT_RUNTIME_MODELS.embedding;
+  const cacheKey = JSON.stringify([
+    resolvedLlm,
+    resolvedEmbedding,
+    config?.fastLlmModel ?? '',
+    config?.rerankerModel ?? '',
+    milvusConfig.collectionName,
+  ]);
+  const existing = agenticRAGInstances.get(cacheKey);
+  if (existing) {
+    return existing;
   }
-  return agenticRAGInstance;
+  const instance = new AgenticRAGSystem({
+    ollamaBaseUrl: OLLAMA_BASE_URL,
+    llmModel: resolvedLlm,
+    embeddingModel: resolvedEmbedding,
+    fastLlmModel: config?.fastLlmModel,
+    rerankerModel: config?.rerankerModel,
+    milvusConfig,
+    enableHallucinationCheck: true,
+    enableSemanticCache: true,
+  });
+  if (agenticRAGInstances.size >= 8) {
+    const oldestKey = agenticRAGInstances.keys().next().value;
+    if (oldestKey) agenticRAGInstances.delete(oldestKey);
+  }
+  agenticRAGInstances.set(cacheKey, instance);
+  return instance;
 }
 
 async function resolveAgenticRuntimeModels(
@@ -94,14 +113,16 @@ export async function POST(request: NextRequest) {
   const block = getUnifiedPublicationWriteBlock();
   if (block) return NextResponse.json({ success: false, code: block.code, error: block.message }, { status: block.status });
   try {
+    await hydrateEmbeddingIndex();
+    const activeEmbeddingDefault = getEmbeddingConfigSummary().model || DEFAULT_RUNTIME_MODELS.embedding;
     const body = await request.json();
     const {
       question,
       topK = 5,
       similarityThreshold = 0.3,
       maxRetries = 1,
-      llmModel = DEFAULT_RUNTIME_MODELS.llm,
-      embeddingModel = DEFAULT_RUNTIME_MODELS.embedding,
+      llmModel = getConfigSummary().llmModel || DEFAULT_RUNTIME_MODELS.llm,
+      embeddingModel = activeEmbeddingDefault,
       stream = false,
       streamTokens = false,
       skipSemanticCache = false,
@@ -157,6 +178,7 @@ export async function POST(request: NextRequest) {
               similarityThreshold: parseFloat(similarityThreshold),
               maxRetries: parseInt(maxRetries),
               skipSemanticCache,
+              signal: request.signal,
               onToken: streamTokens
                 ? (token: string) => enqueue('token', { token })
                 : undefined,
@@ -200,6 +222,7 @@ export async function POST(request: NextRequest) {
       similarityThreshold: parseFloat(similarityThreshold),
       maxRetries: parseInt(maxRetries),
       skipSemanticCache,
+      signal: request.signal,
     });
     const generationFailure = result.workflowSteps.find(
       step => step.step === 'generate' && step.status === 'error'
@@ -286,6 +309,7 @@ export async function GET() {
   if (unavailable) return unavailable;
   const block = getUnifiedPublicationWriteBlock();
   if (block) return NextResponse.json({ success: false, code: block.code, error: block.message }, { status: block.status });
+  await hydrateEmbeddingIndex();
   const milvusConfig = getMilvusConfig();
   return NextResponse.json({
     name: 'Agentic RAG System',

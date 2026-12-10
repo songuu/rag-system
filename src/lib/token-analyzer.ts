@@ -3,16 +3,39 @@
  * 提供向量加权、密度分析等功能
  */
 
-import { AutoTokenizer, AutoModel } from '@xenova/transformers';
+import { AutoTokenizer } from '@xenova/transformers';
 
 type LoadedTokenizer = Awaited<ReturnType<typeof AutoTokenizer.from_pretrained>>;
 
-interface EmbeddingModelView {
-  embeddings?: {
-    word_embeddings?: {
-      weight?: { data?: Float32Array; shape?: unknown };
-    };
-  };
+const TOKENIZER_LOAD_TIMEOUT_MS = 20_000;
+const tokenizerCache = new Map<string, Promise<LoadedTokenizer>>();
+
+async function loadCachedTokenizer(modelName: string): Promise<LoadedTokenizer> {
+  const existing = tokenizerCache.get(modelName);
+  if (existing) return existing;
+
+  const loader = new Promise<LoadedTokenizer>((resolve, reject) => {
+    const timer = setTimeout(() => {
+      reject(new Error(`加载分词器 ${modelName} 超时 (${TOKENIZER_LOAD_TIMEOUT_MS / 1000}s)`));
+    }, TOKENIZER_LOAD_TIMEOUT_MS);
+
+    AutoTokenizer.from_pretrained(modelName).then(
+      (tokenizer) => {
+        clearTimeout(timer);
+        resolve(tokenizer);
+      },
+      (error) => {
+        clearTimeout(timer);
+        reject(error);
+      }
+    );
+  }).catch((error) => {
+    tokenizerCache.delete(modelName);
+    throw error;
+  });
+
+  tokenizerCache.set(modelName, loader);
+  return loader;
 }
 
 interface VocabularyToken {
@@ -90,47 +113,16 @@ export interface ModelComparison {
  * 向量加权分析器
  */
 export class VectorWeightAnalyzer {
-  private tokenizer: LoadedTokenizer | null = null;
-  private model: EmbeddingModelView | null = null;
-  private embeddingWeights: Float32Array | null = null;
   private initialized: boolean = false;
 
   constructor(private modelName: string) {}
 
   /**
-   * 初始化模型和权重
+   * 初始化分析器（向量权重使用基于词元特征的启发式估算，无需下载百兆级 ONNX 权重）
    */
   async initialize(): Promise<void> {
     if (this.initialized) return;
-
-    try {
-      console.log(`[VectorWeightAnalyzer] 加载模型: ${this.modelName}`);
-      
-      // 加载 tokenizer
-      this.tokenizer = await AutoTokenizer.from_pretrained(this.modelName);
-      
-      // 尝试加载模型以获取权重
-      try {
-        this.model = await AutoModel.from_pretrained(this.modelName) as unknown as EmbeddingModelView;
-        
-        // 提取 word_embeddings 权重
-        if (this.model && this.model.embeddings && this.model.embeddings.word_embeddings) {
-          const weights = this.model.embeddings.word_embeddings.weight;
-          if (weights && weights.data) {
-            this.embeddingWeights = weights.data;
-            console.log(`[VectorWeightAnalyzer] 权重矩阵维度: ${weights.shape}`);
-          }
-        }
-      } catch (error) {
-        console.warn('[VectorWeightAnalyzer] 无法加载模型权重，将使用估算方法:', error);
-      }
-      
-      this.initialized = true;
-      console.log(`[VectorWeightAnalyzer] 初始化完成`);
-    } catch (error) {
-      console.error('[VectorWeightAnalyzer] 初始化失败:', error);
-      throw error;
-    }
+    this.initialized = true;
   }
 
   /**
@@ -454,80 +446,79 @@ export class ModelComparisonAnalyzer {
     text: string,
     modelNames: string[]
   ): Promise<ModelComparison[]> {
-    const results: ModelComparison[] = [];
+    const settled = await Promise.all(
+      modelNames.map(async (modelName): Promise<ModelComparison | null> => {
+        const startTime = Date.now();
+        try {
+          // 复用缓存 tokenizer，避免重复下载阻塞
+          const tokenizer = await loadCachedTokenizer(modelName);
 
-    for (const modelName of modelNames) {
-      const startTime = Date.now();
-      
-      try {
-        // 加载 tokenizer
-        const tokenizer = await AutoTokenizer.from_pretrained(modelName);
-        
-        // 分词
-        const tokenizerAny = tokenizer as unknown as LegacyTokenEncoder;
-        const encoded = tokenizerAny.encode(text, { add_special_tokens: false }) as number[];
-        
-        // 获取 id 到 token 的映射
-        const idToToken = this.extractVocabulary(tokenizer);
-        
-        // 如果无法获取词汇表，使用 batch_decode 方式
-        let tokens: Array<{ token: string; tokenId: number }>;
-        
-        if (idToToken.size > 0) {
-          tokens = encoded.map((tokenId: number) => ({
-          token: idToToken.get(tokenId) || `[UNK:${tokenId}]`,
-          tokenId
-        }));
-        } else {
-          // 使用 decode 方式获取 token 字符串
-          const decodedTokens = tokenizer.batch_decode(
-            encoded.map((id: number) => [id]),
-            { skip_special_tokens: false }
+          // 分词
+          const tokenizerAny = tokenizer as unknown as LegacyTokenEncoder;
+          const encoded = tokenizerAny.encode(text, { add_special_tokens: false }) as number[];
+
+          // 获取 id 到 token 的映射
+          const idToToken = this.extractVocabulary(tokenizer);
+
+          // 如果无法获取词汇表，使用 batch_decode 方式
+          let tokens: Array<{ token: string; tokenId: number }>;
+
+          if (idToToken.size > 0) {
+            tokens = encoded.map((tokenId: number) => ({
+              token: idToToken.get(tokenId) || `[UNK:${tokenId}]`,
+              tokenId
+            }));
+          } else {
+            // 使用 decode 方式获取 token 字符串
+            const decodedTokens = tokenizer.batch_decode(
+              encoded.map((id: number) => [id]),
+              { skip_special_tokens: false }
+            );
+            tokens = encoded.map((tokenId: number, index: number) => ({
+              token: decodedTokens[index] || `[TOKEN:${tokenId}]`,
+              tokenId
+            }));
+          }
+
+          // 分析向量权重
+          const vectorAnalyzer = new VectorWeightAnalyzer(modelName);
+          await vectorAnalyzer.initialize();
+          const vectorWeights = await vectorAnalyzer.analyzeVectorWeights(tokens);
+
+          // 分析密度
+          const densityInfos = this.densityAnalyzer.analyzeDensity(tokens);
+
+          // 生成评分卡
+          const scorecard = this.scorecardGenerator.generateScorecard(
+            text,
+            tokens,
+            vectorWeights,
+            densityInfos
           );
-          tokens = encoded.map((tokenId: number, index: number) => ({
-            token: decodedTokens[index] || `[TOKEN:${tokenId}]`,
-            tokenId
-          }));
+
+          // 合并结果
+          const tokenization = {
+            tokenCount: tokens.length,
+            tokens: tokens.map((t, i) => ({
+              ...t,
+              vectorWeight: vectorWeights[i],
+              density: densityInfos[i]
+            }))
+          };
+
+          return {
+            modelName,
+            tokenization,
+            scorecard,
+            processingTime: Date.now() - startTime
+          };
+        } catch (error) {
+          console.error(`[ModelComparison] 分析模型 ${modelName} 失败:`, error);
+          return null;
         }
+      })
+    );
 
-        // 分析向量权重
-        const vectorAnalyzer = new VectorWeightAnalyzer(modelName);
-        await vectorAnalyzer.initialize();
-        const vectorWeights = await vectorAnalyzer.analyzeVectorWeights(tokens);
-
-        // 分析密度
-        const densityInfos = this.densityAnalyzer.analyzeDensity(tokens);
-
-        // 生成评分卡
-        const scorecard = this.scorecardGenerator.generateScorecard(
-          text,
-          tokens,
-          vectorWeights,
-          densityInfos
-        );
-
-        // 合并结果
-        const tokenization = {
-          tokenCount: tokens.length,
-          tokens: tokens.map((t, i) => ({
-            ...t,
-            vectorWeight: vectorWeights[i],
-            density: densityInfos[i]
-          }))
-        };
-
-        results.push({
-          modelName,
-          tokenization,
-          scorecard,
-          processingTime: Date.now() - startTime
-        });
-      } catch (error) {
-        console.error(`[ModelComparison] 分析模型 ${modelName} 失败:`, error);
-        // 继续处理其他模型
-      }
-    }
-
-    return results;
+    return settled.filter((item): item is ModelComparison => item !== null);
   }
 }

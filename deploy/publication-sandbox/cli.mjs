@@ -1,4 +1,4 @@
-import { bootstrapSandbox } from './bootstrap.mjs';
+import { bootstrapSandbox, verifySandbox as verifyConfig } from './bootstrap.mjs';
 import { createSandbox, destroySandbox, readSandboxConfig, startSandbox, stopSandbox, writeConnectionFiles } from './sandbox.mjs';
 import { verifySandbox } from './verify.mjs';
 import { grantSandboxPublisher } from './publisher-db.mjs';
@@ -9,9 +9,9 @@ try {
   if (action === 'create' && !suppliedId) {
     activeId = createSandbox();
     startSandbox(activeId);
-    const config = readSandboxConfig(activeId);
+    const config = readSandboxConfig(activeId, { bootstrap: true });
     await bootstrapSandbox(config);
-    const diagnostics = await verifySandbox(activeId);
+    const diagnostics = await verifyConfig(config);
     writeConnectionFiles(config);
     process.stdout.write(JSON.stringify({ id: activeId, ports: config.ports, diagnostics }) + '\n');
   } else if (action === 'verify' && suppliedId && !confirmation) {

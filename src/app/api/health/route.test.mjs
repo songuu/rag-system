@@ -168,16 +168,18 @@ test('Docker liveness calls only the lightweight endpoint for root and subpath d
   const script = dockerfile.match(/CMD node -e "([^"\r\n]+)"/)?.[1];
   assert.ok(script, 'Docker must provide an executable liveness probe');
   for (const base of ['', '/rag-system']) {
-    let requested;
+    const requested = [];
     const exitCode = await new Promise(resolve => {
       runInNewContext(script, {
         process: { env: { PORT: '4321', RAG_BASE_PATH: base }, exit: resolve },
-        fetch: async url => { requested = url; return { ok: true }; },
+        fetch: async url => { requested.push(url); return { ok: url.endsWith('/api/health/live') && url.includes('/rag-system') === false }; },
         AbortSignal,
       });
     });
     assert.equal(exitCode, 0);
-    assert.equal(requested, `http://127.0.0.1:4321${base}/api/health/live`);
+    assert.deepEqual(requested, base === ''
+      ? ['http://127.0.0.1:4321/api/health/live']
+      : ['http://127.0.0.1:4321/rag-system/api/health/live', 'http://127.0.0.1:4321/api/health/live']);
   }
 });
 
@@ -233,4 +235,21 @@ test('active publication health checks its control plane without opening legacy 
     if (previous === undefined) delete process.env.RAG_UNIFIED_PUBLICATION_MODE;
     else process.env.RAG_UNIFIED_PUBLICATION_MODE = previous;
   }
+});
+
+test('separated component health probe validates component name and reports component across branches', async () => {
+  setReadiness({ connected: true, schemaReady: true });
+  setDisabled(true);
+  const validReq = { nextUrl: new URL('http://local/api/health?component=ingestion-worker') };
+  const okRes = await GET(validReq);
+  assert.equal(okRes.status, 200);
+  const okBody = await okRes.json();
+  assert.equal(okBody.component, 'ingestion-worker');
+
+  const badReq = { nextUrl: new URL('http://local/api/health?component=unknown-worker') };
+  const badRes = await GET(badReq);
+  assert.equal(badRes.status, 400);
+  const badBody = await badRes.json();
+  assert.equal(badBody.status, 'invalid_component');
+  assert.equal(badRes.headers.get('cache-control'), 'no-store');
 });

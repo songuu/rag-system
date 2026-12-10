@@ -8,7 +8,7 @@ import { createPersistedElasticsearchIndex, PostgresElasticsearchPublicationOper
   type DurableElasticsearchOperation } from '../elasticsearch/publication-operation';
 import { sealOwnedGenerationIndex, type OwnedGenerationIndex } from '../elasticsearch/generation-seal';
 import { PostgresPublicationAssetStore, type PreparedPublicationAsset } from './publication-asset-store';
-import { PostgresDocumentPublicationStore, type PublicationAttempt, type PublicationProvider } from './publication-control-cas';
+import { PostgresDocumentPublicationStore, type PublicationAttempt, type PublicationProvider, type PublicationCandidate } from './publication-control-cas';
 import { MilvusPublicationWriter } from './milvus-publication-writer';
 import { assertRuntimeMilvusNoRetries, verifyRuntimeMilvusReadback } from './publication-runtime-publisher-milvus';
 import { loadPublicationManifests } from './publication-publisher';
@@ -36,6 +36,7 @@ export function createRuntimePublisherPorts(input: {
   timeoutMs: number;
   requiredProviders?: PublicationProvider[];
   operationIdentity?: { operationId: string; physicalCollection: string };
+  beginFromClaim?: (asset: PreparedPublicationAsset, operation: {operationId:string;physicalCollection:string}) => Promise<PublicationCandidate>;
 }): RuntimePublisherPorts {
   if (!input.scope?.enforceIsolation || typeof input.verifyIsolation !== 'function'
     || !Number.isSafeInteger(input.timeoutMs) || input.timeoutMs < 1 || input.timeoutMs > 30000) {
@@ -77,6 +78,7 @@ export function createRuntimePublisherPorts(input: {
       const intent: PublicationOperationIntent = { ...operation, tenantId: asset.tenantId, corpusId: asset.corpusId,
         documentId: asset.documentId, contentVersion: asset.contentVersion, manifestDigest: asset.manifestDigest };
       await intents.prepare(intent);
+      if (input.beginFromClaim) return input.beginFromClaim(asset, operation);
       return input.control.begin({ tenantId: asset.tenantId, corpusId: asset.corpusId, documentId: asset.documentId,
         idempotencyKey: operation.operationId, contentVersion: asset.contentVersion, manifestDigest: asset.manifestDigest,
         physicalCollection: operation.physicalCollection, requiredProviders: input.requiredProviders ?? ['milvus', 'elasticsearch'] });
@@ -97,8 +99,11 @@ export function createRuntimePublisherPorts(input: {
     },
     async createElasticsearch(attempt, materialized) {
       const state = requireCurrent(attempt, materialized);
+      // Read the immutable staged choice, never the worker's current environment.
+      const asset = await input.assets.readStaged(attempt);
+      const manifest = JSON.parse(asset.manifestJson) as { lexicalProfile?: 'cjk' | 'cjk-smartcn' };
       const result = await createPersistedElasticsearchIndex({ store: input.operations, client: sealerPort,
-        attempt, contentVersion: materialized.identity.contentVersion });
+        attempt, contentVersion: materialized.identity.contentVersion, lexicalProfile: manifest.lexicalProfile ?? 'cjk' });
       state.operation = result.operation;
       state.handle = result.handle;
       state.identity = result.operation.identity;

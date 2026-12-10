@@ -22,6 +22,7 @@ import {
   createLLM,
   createEmbedding,
   getModelDimension,
+  selectModelByDimension,
 } from './model-config';
 import { DEFAULT_RUNTIME_MODELS } from './runtime-config-defaults';
 import { resolveLegacyMilvusSearchArguments } from './rag/retrieval/legacy-policy-scope';
@@ -1411,11 +1412,24 @@ export class SearchExecutor {
         throwIfExecutionAborted(signal);
         const stats = await this.milvus.getCollectionStats();
         throwIfExecutionAborted(signal);
-        const collectionDimension = stats?.embeddingDimension;
-        
-        if (collectionDimension && collectionDimension !== dimension) {
-          console.error(`[SearchExecutor] ⚠️ 维度不匹配: 模型 ${this.config.embeddingModel} (${dimension}D) vs 集合 (${collectionDimension}D)`);
-          console.error(`[SearchExecutor] 请在前端选择与知识库兼容的 embedding 模型`);
+        if (!stats) {
+          await this.milvus.initializeCollection();
+          throwIfExecutionAborted(signal);
+        } else {
+          const collectionDimension = stats.embeddingDimension;
+          if (collectionDimension && collectionDimension !== dimension) {
+            const matchedModel = selectModelByDimension(collectionDimension);
+            console.warn(`[SearchExecutor] 维度自适应: 集合为 ${collectionDimension}D，切换嵌入模型 ${this.config.embeddingModel} -> ${matchedModel || this.config.embeddingModel}`);
+            if (matchedModel) {
+              this.embeddings = createEmbedding(matchedModel);
+            }
+            this.milvus = getMilvusInstance({
+              collectionName: this.config.milvusCollection,
+              embeddingDimension: collectionDimension,
+            });
+            await this.milvus.connect();
+            throwIfExecutionAborted(signal);
+          }
         }
       } catch (error) {
         rethrowIfExecutionAborted(error, signal);
@@ -1455,12 +1469,10 @@ export class SearchExecutor {
         constraintCount: entityValues.length,
       });
       
-      // 生成查询向量
-      const queryVector = await this.embeddings.embedQuery(enhancedQuery);
-      throwIfExecutionAborted(signal);
-
-      // 获取 Milvus 客户端并执行搜索
+      // 先获取并校验 Milvus 集合维度，再生成匹配的查询向量
       const milvus = await this.getMilvusClient(signal);
+      throwIfExecutionAborted(signal);
+      const queryVector = await this.embeddings.embedQuery(enhancedQuery);
       throwIfExecutionAborted(signal);
       const searchArguments = resolveLegacyMilvusSearchArguments({
         retrievalScope: this.config.retrievalScope,
@@ -1530,13 +1542,12 @@ export class SearchExecutor {
         topK,
         threshold: this.config.similarityThreshold,
       });
+      // 先获取并校验 Milvus 集合维度，再生成匹配的查询向量
+      const milvus = await this.getMilvusClient(signal);
+      throwIfExecutionAborted(signal);
       const queryVector = await this.embeddings.embedQuery(query);
       throwIfExecutionAborted(signal);
       console.log(`[SearchExecutor] 生成查询向量完成, 维度: ${queryVector.length}`);
-
-      // 获取 Milvus 客户端并执行搜索
-      const milvus = await this.getMilvusClient(signal);
-      throwIfExecutionAborted(signal);
       const searchArguments = resolveLegacyMilvusSearchArguments({
         retrievalScope: this.config.retrievalScope,
         threshold: this.config.similarityThreshold,
@@ -1576,11 +1587,12 @@ export class SearchExecutor {
     signal?: AbortSignal
   ): Promise<SearchResult[]> {
     throwIfExecutionAborted(signal);
-    // 并行执行结构化和语义检索
-    const [structuredResults, semanticResults] = await Promise.all([
-      this.structuredSearch(query, constraints, topK, signal),
-      this.semanticSearch(query, topK, signal),
-    ]);
+    // 无结构化约束时直接执行语义检索，避免并发触发两次 Ollama embedding 请求
+    const semanticResults = await this.semanticSearch(query, topK, signal);
+    throwIfExecutionAborted(signal);
+    const structuredResults = constraints.length > 0
+      ? await this.structuredSearch(query, constraints, topK, signal)
+      : [];
     throwIfExecutionAborted(signal);
 
     // 合并去重

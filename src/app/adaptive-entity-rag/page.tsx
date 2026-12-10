@@ -1,7 +1,10 @@
 'use client';
 
+import { ragAuthFetch as fetch } from '@/lib/security/auth-client';
+
 import { useState, useEffect, useCallback, useRef } from 'react';
 import Link from 'next/link';
+import { findEquivalentOllamaModel, resolveConfiguredOllamaModel } from '@/lib/ollama-model-name';
 import CognitiveParsingPanel from '@/components/CognitiveParsingPanel';
 import { DEFAULT_RUNTIME_MODELS } from '@/lib/runtime-config-defaults';
 
@@ -132,7 +135,10 @@ const EMBEDDING_MODEL_DIMENSIONS: Record<string, number> = {
   'mxbai-embed-large': 1024,
   'snowflake-arctic-embed': 1024,
   'all-minilm': 384,
-  'qwen3-embedding': 1024,
+  'qwen3-embedding': 4096,
+  'qwen3-embedding:8b': 4096,
+  'qwen3-embedding:4b': 2560,
+  'qwen3-embedding:0.6b': 1024,
   // SiliconFlow 云端模型
   'BAAI/bge-m3': 1024,
   'BAAI/bge-large-zh-v1.5': 1024,
@@ -288,16 +294,17 @@ export default function AdaptiveEntityRAGPage() {
 
       if (data.success) {
         setAvailableModels(data);
-        // 如果当前选中的模型不在列表中，选择第一个可用的
-        // 使用函数式更新，避免把 llmModel/embeddingModel 列为依赖造成无限循环刷新
+        // 优先匹配后端配置的模型（自动兼容 :latest 标签），避免回退到列表中最大的模型
         if (data.llmModels?.length > 0) {
+          const preferredLlm = resolveConfiguredOllamaModel(data.providerConfig?.llm?.model, data.llmModels);
           setLlmModel(prev =>
-            data.llmModels.some((m: ModelInfo) => m.name === prev) ? prev : data.llmModels[0].name
+            findEquivalentOllamaModel(prev, data.llmModels) || preferredLlm
           );
         }
         if (data.embeddingModels?.length > 0) {
+          const preferredEmb = resolveConfiguredOllamaModel(data.providerConfig?.embedding?.model, data.embeddingModels);
           setEmbeddingModel(prev =>
-            data.embeddingModels.some((m: ModelInfo) => m.name === prev) ? prev : data.embeddingModels[0].name
+            findEquivalentOllamaModel(prev, data.embeddingModels) || preferredEmb
           );
         }
       }

@@ -5,12 +5,12 @@ import {
   mkdir,
   open,
   readdir,
-  rename,
   rmdir,
   stat,
   unlink,
 } from 'node:fs/promises';
 import path from 'node:path';
+import { renameDurableFile } from './atomic-file-rename';
 import { createRetrievalScope, type RagRetrievalScope } from '../../security/retrieval-scope';
 import {
   assertDurableGenerationId,
@@ -535,7 +535,8 @@ implements DurableAskResultArtifactStore {
     ),
     options: DurableAskResultStoreOptions = {}
   ) {
-    this.rootDir = path.resolve(rootDir);
+    // Runtime storage must not make the compiler package neighboring workspace data.
+    this.rootDir = path.resolve(/*turbopackIgnore: true*/ rootDir);
     this.providerId = assertSafeProviderId(
       options.providerId ?? 'file-durable-ask-result-store'
     );
@@ -3400,7 +3401,7 @@ async function replaceBytesAtomically(
     await handle.sync();
     await handle.close();
     handle = undefined;
-    await rename(temporary, file);
+    await renameDurableFile(temporary, file);
   } finally {
     if (handle) {
       try {

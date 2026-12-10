@@ -13,7 +13,13 @@ const source = buildSync({
 }).outputFiles[0].text;
 const isolated = { exports: {} };
 vm.runInNewContext(source, {
-  module: isolated, exports: isolated.exports,
+  module: isolated, exports: isolated.exports, AbortController,
+  async fetch(url, options) {
+    assert.equal(url, '/rag-api/auth/session');
+    assert.equal(options.cache, 'no-store');
+    assert.ok(options.signal instanceof AbortSignal);
+    return Response.json({ enabled: false, authenticated: false });
+  },
   get window() { return globalThis.window; }, get document() { return globalThis.document; },
   require(name) {
     if (name === 'next/link') return { __esModule: true, default: ({ children, onClick, ...props }) => {

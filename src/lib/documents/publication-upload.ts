@@ -1,31 +1,21 @@
-import { createHash } from 'node:crypto';
-import { loadDocument, splitDocument, PIPELINE_WORK_LIMITS } from '../document-pipeline';
+import { preparePublicationDocument } from './publication-preparation';
 import { resolvePublicationEmbedding } from './publication-embedding';
 import { createRetrievalScope, stampDocumentScope } from '../security/retrieval-scope';
 import type { PostgresQueryClient } from '../postgres/client';
 import { enqueuePipelinePublication, PublicationEnqueueUnknownError } from './publication-queue-ingest';
 import { PublicationRequestQueue } from './publication-request-queue';
+import { resolveKnowledgeConfig, knowledgeConfigIdentity, type ResolvedKnowledgeConfig } from '../knowledge/config-resolver';
+import { PostgresKnowledgeConfigStore } from '../knowledge/postgres-config-store';
+import { validatePublicationUpload } from './publication-upload-validation';
+export { validatePublicationUpload } from './publication-upload-validation';
 
 let preparing = false;
 
 /** Prepare and enqueue one small file; never performs a legacy storage write. */
 export async function enqueueUploadedPublication(input: Record<string, unknown>,
   context: { tenantId: string; corpusId: string }, client: PostgresQueryClient, signal?: AbortSignal, timeoutMs = 30_000) {
+  const {bytes,requestId,filename,contentType,documentId,documentMetadata}=validatePublicationUpload(input);
   const invalid = () => Object.assign(new Error('Invalid publication request.'), { status: 400 });
-  if (Object.keys(input).some(key => !['filename', 'contentType', 'contentBase64', 'requestId'].includes(key))
-    || typeof input.filename !== 'string' || input.filename !== input.filename.trim() || !input.filename
-    || input.filename.length > 200 || /[\\/\u0000-\u001f\u007f]/.test(input.filename)
-    || !/\.(txt|md|markdown|pdf|docx|xlsx|csv|json)$/i.test(input.filename)
-    || typeof input.contentType !== 'string' || !input.contentType.trim() || input.contentType.length > 200
-    || typeof input.contentBase64 !== 'string' || input.contentBase64.length > 2_800_000
-    || typeof input.requestId !== 'string'
-    || !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(input.requestId)) throw invalid();
-  const bytes = Buffer.from(input.contentBase64, 'base64');
-  if (!bytes.length || bytes.length > 2 * 1024 * 1024 || bytes.toString('base64') !== input.contentBase64) throw invalid();
-  const requestId = input.requestId;
-  const filename = input.filename;
-  const contentType = input.contentType;
-  const documentId = `upload:${requestId}`;
   if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 30_000) throw invalid();
   if (preparing) throw Object.assign(new Error('Publication preparation is busy.'), { status: 429 });
   preparing = true;
@@ -43,36 +33,50 @@ export async function enqueueUploadedPublication(input: Record<string, unknown>,
   // stored snapshot. Never report it as accepted or silently reuse the ID.
   if (previous !== 'not_observed') throw Object.assign(new Error('Publication request identity already exists.'),
     { status: 409, requestId, documentId });
-  const embedding = await resolvePublicationEmbedding({ signal: controller.signal });
+  const knowledge = await resolveKnowledgeConfig(context, { client });
+  const activeConfig = knowledge.source === 'active' ? knowledge.config : undefined;
+  const identity = activeConfig ? knowledgeConfigIdentity(knowledge) : undefined;
+  check();
+  const embedding = await resolvePublicationEmbedding({ signal: controller.signal,
+    ...(activeConfig ? { model: activeConfig.embedding.model, revision: activeConfig.embedding.revision!,
+      dimension: activeConfig.embedding.dimension, authorizeConfiguredSource: true as const } : {}) });
   check();
   const scope = createRetrievalScope({ tenantId: context.tenantId, corpusId: context.corpusId, enforceIsolation: true });
-  const metadata = stampDocumentScope({ documentId, document_id: documentId }, scope, 'external');
-  const document = await loadDocument(bytes, { filename });
+  const metadata = stampDocumentScope({ documentId, document_id: documentId,
+    ...(identity ? { knowledgeConfig: identity } : {}) }, scope, 'external');
+  const prepared = await preparePublicationDocument(bytes, filename, metadata, controller.signal, activeConfig, documentMetadata);
+  const { document, chunks, identityBytes, documentVersion } = prepared;
   check();
-  const sourceIdentity = document.pdfAssetSource ?? document.content;
-  const identityBytes = typeof sourceIdentity === 'string' ? Buffer.from(sourceIdentity, 'utf8') : Buffer.from(sourceIdentity);
-  const documentVersion = 'sha256:' + createHash('sha256').update(identityBytes).digest('hex');
-  document.metadata = { ...document.metadata, ...metadata, documentVersion, document_version: documentVersion };
-  const chunks = await splitDocument(document, { chunkSize: 500, chunkOverlap: 50, maxChunks: PIPELINE_WORK_LIMITS.maxChunksPerDocument });
-  check();
-  for (const chunk of chunks) {
-    const start = chunk.metadata.startOffset;
-    const end = chunk.metadata.endOffset;
-    if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || (start as number) < 0
-      || (end as number) <= (start as number) || (end as number) > document.content.length
-      || document.content.slice(start as number, end as number) !== chunk.content) {
-      throw new Error('Publication chunk offsets do not match the parsed source.');
-    }
+  if (input.expectedChunkHash !== undefined && input.expectedChunkHash !== prepared.chunkHash) {
+    throw Object.assign(new Error('Publication preview no longer matches preparation.'), { status: 409, code: 'PUBLICATION_PREVIEW_CHANGED' });
   }
+  check();
+  for (const chunk of chunks) prepared.verifySourceChunk(chunk);
+  prepared.assertEmbeddingCapacity(embedding.config.dimension);
   const vectors = await embedding.embedDocuments(chunks.map(chunk => chunk.embeddingContent ?? chunk.content), controller.signal);
   const documents = chunks.map((chunk, index) => ({ ...chunk, embedding: vectors[index] }));
   check();
-  return await enqueuePipelinePublication(requestId, { serverMetadata: metadata, documentId, documentVersion,
-    sourceBytes: bytes, sourceIdentityBytes: identityBytes, originalName: filename,
-    contentType, sourceKind: document.metadata.type,
-    embedding: embedding.config,
-    splitter: { name: 'recursive-character', revision: 'pipeline/v1', chunkSize: 500, chunkOverlap: 50 }, documents,
-  }, client, controller.signal);
+  let dispatched = false;
+  try {
+    // Parser/model IO must settle before taking the same short transaction lock
+    // as activation. A legacy preparation cannot slip behind the first active config.
+    const accepted = await new PostgresKnowledgeConfigStore(client).withActiveRevision(context, knowledge.revision, async transaction => {
+      check();
+      dispatched = true;
+      return enqueuePipelinePublication(requestId, { serverMetadata: metadata, documentId, documentVersion,
+        sourceBytes: bytes, sourceIdentityBytes: identityBytes, originalName: filename,
+        contentType, sourceKind: document.metadata.type, documentMetadata:prepared.documentMetadata,
+        embedding: embedding.config,
+        splitter: prepared.splitter, lexicalProfile: prepared.lexicalProfile, documents,
+      }, transaction, controller.signal);
+    });
+    return identity ? { ...accepted, knowledgeConfig: identity } : accepted;
+  } catch (error) {
+    // A lost COMMIT result can follow a successful enqueue callback. Preserve
+    // its request-specific reconciliation path instead of claiming a known failure.
+    if (dispatched && !(error instanceof PublicationEnqueueUnknownError)) throw new PublicationEnqueueUnknownError(requestId, error);
+    throw error;
+  }
   })();
   // Promise.race cannot cancel parsers or database calls. Keep the single
   // preparation slot until all underlying work actually settles.
@@ -89,4 +93,43 @@ export async function enqueueUploadedPublication(input: Record<string, unknown>,
     if (timer) clearTimeout(timer);
     signal?.removeEventListener('abort', onAbort);
   }
+}
+
+/** Read-only preview uses identical parser, source identity and chunk engine. */
+export async function previewUploadedPublication(input: Record<string, unknown>, signal: AbortSignal, timeoutMs=30_000,
+  knowledge?: ResolvedKnowledgeConfig) {
+  const {bytes,filename,documentMetadata}=validatePublicationUpload(input);
+  if(!Number.isSafeInteger(timeoutMs)||timeoutMs<1||timeoutMs>30_000) throw new Error('Invalid preview timeout.');
+  signal.throwIfAborted();
+  if(preparing) throw Object.assign(new Error('Publication preparation is busy.'),{status:429});
+  preparing=true;
+  const controller=new AbortController();
+  const onAbort=()=>controller.abort();
+  signal.addEventListener('abort',onAbort,{once:true});
+  const timer=setTimeout(()=>controller.abort(),timeoutMs);
+  const activeConfig=knowledge?.source==='active'?knowledge.config:undefined;
+  const task=preparePublicationDocument(bytes,filename,{},controller.signal,activeConfig,documentMetadata);
+  void task.then(()=>{preparing=false;},()=>{preparing=false;});
+  let rejectCancelled:()=>void=()=>{};
+  const cancellation=new Promise<never>((_,reject)=>{
+    rejectCancelled=()=>reject(new Error('Publication preview cancelled or timed out.'));
+    controller.signal.addEventListener('abort',rejectCancelled,{once:true});
+    if(controller.signal.aborted) rejectCancelled();
+  });
+  try {
+    const prepared=await Promise.race([task,cancellation]);
+    prepared.assertEmbeddingCapacity(knowledge?.config.embedding.dimension ?? 768);
+    return {chunkHash:prepared.chunkHash,configurationDigest:prepared.configurationDigest,
+      ...(Object.keys(prepared.documentMetadata).length?{documentMetadata:prepared.documentMetadata}:{}),
+      sourceTextHash:prepared.sourceTextHash,processedTextHash:prepared.processedTextHash,ocrState:prepared.ocrState,
+      ...(activeConfig?.ingestion.chunking.parentChild ? {parentChild:activeConfig.ingestion.chunking.parentChild} : {}),
+      ...(activeConfig && knowledge ? {knowledgeConfig:knowledgeConfigIdentity(knowledge)} : {}),
+      chunks:prepared.chunks.map(chunk=>({content:chunk.content,startOffset:chunk.metadata.startOffset,endOffset:chunk.metadata.endOffset,
+        pageNumber:chunk.metadata.pageNumber,headingPath:chunk.metadata.headingPath,sourceRegions:chunk.metadata.sourceRegions,
+        ...(chunk.metadata.sourceMap ? {sourceMap:chunk.metadata.sourceMap} : {}),
+        ...(chunk.metadata.processedStartOffset === undefined ? {} : {processedStartOffset:chunk.metadata.processedStartOffset,processedEndOffset:chunk.metadata.processedEndOffset}),
+        ...(chunk.metadata.parentId ? {parentId:chunk.metadata.parentId,childIndex:chunk.metadata.childIndex,childContent:chunk.embeddingContent,
+          childStartOffset:chunk.metadata.childStartOffset,childEndOffset:chunk.metadata.childEndOffset,
+          processedChildStartOffset:chunk.metadata.processedChildStartOffset,processedChildEndOffset:chunk.metadata.processedChildEndOffset} : {})})),splitter:prepared.splitter};
+  } finally {clearTimeout(timer);signal.removeEventListener('abort',onAbort);controller.signal.removeEventListener('abort',rejectCancelled);}
 }

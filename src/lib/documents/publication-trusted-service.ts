@@ -15,7 +15,7 @@ import { PublicationGrantJournal } from './publication-grant-journal';
 import { verifyRuntimeMilvusReadback } from './publication-runtime-publisher-milvus';
 import { loadPublicationManifests } from './publication-publisher';
 import { recordVerifiedPublicationSeal } from './publication-seal-store';
-import { publishVerifiedGeneration } from './publication-live-publisher';
+import {assertPublicationClaimCurrent,beginPublicationClaim,publishPublicationClaim} from './publication-reenable';
 import { retireGenerationIdentity } from './publication-milvus-retirement';
 import { assertMilvusPublicationBaseline } from './publication-milvus-capability';
 import { inspectPublicationElasticsearchSecurity } from '../elasticsearch/publication-security-preflight';
@@ -106,18 +106,22 @@ export class TrustedPublicationService {
         if (signal.aborted) throw new Error('Publisher ownership lost.');
         await owner.assertOwner();
         if (signal.aborted) throw new Error('Publisher ownership lost.');
-        const { asset } = await new PublicationRequestQueue(owner).claim(operationId);
+        const claimed = await new PublicationRequestQueue(owner).claim(operationId);
+        const {asset} = claimed;
+        await assertPublicationClaimCurrent(claimed,db);
         const scope = createRetrievalScope({ tenantId: asset.tenantId, corpusId: asset.corpusId,
           allowedTrustLevels: ['trusted', 'reviewed', 'external', 'quarantined'], enforceIsolation: true });
         const control = new PostgresDocumentPublicationStore(db);
         const assets = new PostgresPublicationAssetStore(db);
         const journal = new PublicationGrantJournal(db);
         const operationIdentity = { operationId, physicalCollection: `rag_publication_${randomBytes(16).toString('hex')}` };
+        const check = async () => { if (signal.aborted) throw new Error('Publisher ownership lost.'); await owner.assertOwner(); };
+        const providers = graph ? ['milvus','elasticsearch','neo4j'] as const : ['milvus','elasticsearch'] as const;
         const base = createRuntimePublisherPorts({ scope, control, assets, publisherDb: db,
           operations: new PostgresElasticsearchPublicationOperations(db), esSealer, esWriter, milvus: reader,
           verifyIsolation: async () => { throw new Error('Unreachable'); }, timeoutMs: cfg.timeoutMs, operationIdentity,
-          requiredProviders: graph ? ['milvus', 'elasticsearch', 'neo4j'] : ['milvus', 'elasticsearch'] });
-        const check = async () => { if (signal.aborted) throw new Error('Publisher ownership lost.'); await owner.assertOwner(); };
+          requiredProviders: [...providers],
+          async beginFromClaim(prepared,operation) { await check(); await assertPublicationClaimCurrent(claimed,db); return beginPublicationClaim(db,operation.operationId,prepared,operation.physicalCollection,[...providers]); } });
         const configurationDigest = `sha256:${createHash('sha256').update(JSON.stringify({ es: cfg.elasticsearch.node,
           milvus: cfg.milvus.address, writer: cfg.elasticsearch.writer.username, sealer: cfg.elasticsearch.sealer.username,
           admin: cfg.milvus.admin.username, reader: cfg.milvus.reader.username })).digest('hex')}`;
@@ -165,7 +169,8 @@ export class TrustedPublicationService {
               await recordDocumentGraphPublicationSeal(db, attempt, seal);
               await check();
             }
-            return publishVerifiedGeneration(db, attempt);
+            await assertPublicationClaimCurrent(claimed,db);
+            return publishPublicationClaim(db,operationId,attempt);
           },
         };
         await publishRuntimeGeneration(asset, ports, { timeoutMs: cfg.timeoutMs, signal });

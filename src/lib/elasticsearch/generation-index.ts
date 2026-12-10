@@ -53,10 +53,13 @@ export class GenerationIndexError extends Error {
 }
 
 /** A separate index is required: the legacy index has a strict v1 mapping. */
-export function buildGenerationLexicalMapping() {
+export function buildGenerationLexicalMapping(profile: 'cjk' | 'cjk-smartcn' = 'cjk') {
+  if (!['cjk', 'cjk-smartcn'].includes(profile)) throw new GenerationIndexError('Invalid generation lexical profile.');
   const legacy = buildElasticsearchLexicalMapping();
   return { ...legacy, mappings: { ...legacy.mappings, properties: {
     ...legacy.mappings.properties, publication_generation: { type: 'keyword' },
+    ...(profile === 'cjk-smartcn' ? { content: { ...legacy.mappings.properties.content,
+      fields: { zh: { type: 'text', analyzer: 'smartcn', search_analyzer: 'smartcn' } } } } : {}),
   } } } as const;
 }
 
@@ -108,10 +111,12 @@ export async function deleteGenerationDocuments(input: {
 export async function searchGenerationDocuments(input: {
   client: SearchPort; indexName: string; scope: RagRetrievalScope;
   pairs: readonly GenerationPair[]; query: string; topK: number; signal?: AbortSignal;
+  lexicalProfile?: 'cjk' | 'cjk-smartcn';
 }): Promise<Array<{ document: GenerationDocument; score: number }>> {
   const scope = validateScope(input.scope);
   const pairs = validatePairs(input.pairs);
   const query = scalar(input.query, 'query', 8_000);
+  if (input.lexicalProfile !== undefined && !['cjk','cjk-smartcn'].includes(input.lexicalProfile)) throw new GenerationIndexError('Invalid generation lexical profile.');
   if (!Number.isSafeInteger(input.topK) || input.topK < 1 || input.topK > MAX_SEARCH_HITS) {
     throw new GenerationIndexError('Invalid generation search limit.');
   }
@@ -119,7 +124,7 @@ export async function searchGenerationDocuments(input: {
   const result = object(body(await input.client.search({
     index: indexName(input.indexName), size: input.topK, track_total_hits: false, _source: SOURCE_FIELDS,
     query: { bool: {
-      must: [{ multi_match: { query, fields: ['content', 'source^0.2'], type: 'best_fields' } }],
+      must: [{ multi_match: { query, fields: input.lexicalProfile === 'cjk-smartcn' ? ['content.zh^2', 'content', 'source^0.2'] : ['content', 'source^0.2'], type: 'best_fields' } }],
       filter: [
         { term: { tenant_id: scope.tenantId } }, { term: { corpus_id: scope.corpusId } },
         { terms: { trust_level: [...scope.allowedTrustLevels] } },

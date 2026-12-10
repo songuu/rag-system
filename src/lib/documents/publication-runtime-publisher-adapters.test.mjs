@@ -49,3 +49,10 @@ test('durable intent precedes begin and uses the same externally known operation
   assert.equal(calls[1][1].idempotencyKey, operationIdentity.operationId);
   assert.equal(calls[1][1].physicalCollection, operationIdentity.physicalCollection);
 });
+
+test('a queue-bound begin follows durable intent and never falls back to the generic begin',async()=>{
+ const calls=[],operationIdentity={operationId:'c80bdc54-ccbe-4610-9594-20931b083430',physicalCollection:'rag_publication_'+'d'.repeat(32)};
+ const asset={tenantId:'tenant',corpusId:'corpus',documentId:'doc',contentVersion:'sha256:'+'b'.repeat(64),manifestDigest:'sha256:'+'c'.repeat(64)};
+ const ports=createRuntimePublisherPorts({scope:{tenantId:'tenant',corpusId:'corpus',enforceIsolation:true},control:{async begin(){throw new Error('generic begin forbidden');}},assets:{},operations:{},publisherDb:{async query(){calls.push('intent');return {rows:[{}],rowCount:1};}},esSealer:{},esWriter:{},milvus:{},verifyIsolation:async()=>({}),timeoutMs:100,operationIdentity,async beginFromClaim(value,operation){calls.push('bound-begin');assert.equal(value,asset);assert.deepEqual(operation,operationIdentity);return {generation:'2'};}});
+ assert.deepEqual(await ports.begin(asset),{generation:'2'});assert.deepEqual(calls,['intent','bound-begin']);
+});

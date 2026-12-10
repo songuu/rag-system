@@ -1,5 +1,7 @@
 'use client';
 
+import { ragAuthFetch as fetch } from '@/lib/security/auth-client';
+
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { useParams, useSearchParams } from 'next/navigation';
 import Link from 'next/link';
@@ -28,6 +30,7 @@ export default function MiroFishConsolePage() {
   const [project, setProject] = useState<Project | null>(null);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState('');
+  const [resetting, setResetting] = useState(false);
   const [reload, setReload] = useState(0);
   const [currentStep, setCurrentStep] = useState(0);
   const [maxStep, setMaxStep] = useState(0);
@@ -163,11 +166,41 @@ export default function MiroFishConsolePage() {
     setCurrentStep(4); setMaxStep(previous => Math.max(previous, 4));
   };
 
+  const handleResetWorkspace = async () => {
+    if (resetting || historical) return;
+    setResetting(true);
+    try {
+      const response = await fetch(`/rag-api/mirofish/project/${encodeURIComponent(projectId)}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'reset' }),
+      });
+      const data = await response.json();
+      if (!response.ok || !data.success) throw new Error(data.error || '重置项目失败');
+      setLoadError('');
+      setReload(previous => previous + 1);
+    } catch (cause) {
+      setLoadError(cause instanceof Error ? cause.message : '重置项目失败');
+    } finally {
+      setResetting(false);
+    }
+  };
+
   if (loading) return <div className="flex min-h-screen items-center justify-center bg-[#060612] text-slate-300">{t('加载项目中...', 'Loading workspace...')}</div>;
-  if (loadError || !project) return <div className="flex min-h-screen flex-col items-center justify-center gap-4 bg-[#060612] text-slate-200">
-    <p role="alert">{loadError || t('项目不存在', 'Project not found')}</p>
-    <button onClick={() => setReload(previous => previous + 1)} className="rounded-lg bg-purple-600 px-4 py-2">{t('重新读取', 'Retry')}</button>
-    <Link href="/mirofish">{t('返回项目列表', 'Back to projects')}</Link>
+  if (loadError || !project) return <div className="flex min-h-screen flex-col items-center justify-center gap-4 bg-[#060612] px-6 text-center text-slate-200">
+    <p role="alert" className="max-w-lg text-base text-rose-300">{loadError || t('项目不存在', 'Project not found')}</p>
+    {!historical && <p className="max-w-lg text-xs text-slate-400">
+      {t('若关联图谱已在「文档管理」中被禁用或清理，可前往文档管理重新启用，或直接重置当前项目进度并重新构建图谱。',
+        'If the source graph was disabled or removed in Documents, re-enable it there or reset this workspace to rebuild the graph.')}
+    </p>}
+    <div className="flex flex-wrap items-center justify-center gap-3">
+      <button onClick={() => setReload(previous => previous + 1)} disabled={resetting} className="rounded-lg bg-purple-600 px-4 py-2 text-sm font-medium hover:bg-purple-500 disabled:opacity-50">{t('重新读取', 'Retry')}</button>
+      {!historical && <button onClick={() => void handleResetWorkspace()} disabled={resetting} className="rounded-lg border border-amber-400/40 bg-amber-500/10 px-4 py-2 text-sm font-medium text-amber-200 hover:bg-amber-500/20 disabled:opacity-50">
+        {resetting ? t('重置中...', 'Resetting...') : t('重置并重建图谱', 'Reset & Rebuild Graph')}
+      </button>}
+      <Link href="/documents" className="rounded-lg border border-white/15 px-4 py-2 text-sm text-slate-300 hover:bg-white/5">{t('前往文档管理', 'Open Documents')}</Link>
+      <Link href="/mirofish" className="rounded-lg border border-white/15 px-4 py-2 text-sm text-slate-300 hover:bg-white/5">{t('返回项目列表', 'Back to projects')}</Link>
+    </div>
   </div>;
 
   return <div className="min-h-screen bg-[#060612] text-white">

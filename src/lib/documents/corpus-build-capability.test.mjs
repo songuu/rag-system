@@ -1,0 +1,27 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {registerHooks} from 'node:module';
+registerHooks({resolve(s,c,next){try{return next(s,c);}catch(e){if(e.code==='ERR_MODULE_NOT_FOUND'&&s.startsWith('.')&&!s.endsWith('.ts'))return next(s+'.ts',c);throw e;}}});
+const {assertCorpusBuildOperatorPostgresCapability}=await import('./corpus-build-capability.ts');
+test('private build role admission checks exact connected identity and rejects malformed or broad profiles',async()=>{
+ let captured;
+ await assertCorpusBuildOperatorPostgresCapability({async query(sql,values){captured={sql,values};return{rows:[{ready:true}]};}});
+ assert.equal(captured.values[0],null);assert.equal(captured.values[1].length,11);assert.match(captured.sql,/current_user\s*=\s*session_user/);
+ assert.ok(captured.values[1].includes('public.rag_prepare_corpus_shard_intents(uuid,text,text,uuid,bigint)'));
+ assert.ok(captured.values[1].includes('public.rag_read_corpus_shard_intents(uuid,text,text,bigint)'));
+ assert.match(captured.sql,/corpus_shard_attempts/);assert.match(captured.sql,/corpus_shard_intents/);
+ assert.ok(captured.values[1].includes('public.rag_read_corpus_prepared_feed(uuid,text,text,uuid,bigint,integer,integer,jsonb)'));
+ assert.ok(captured.values[1].includes('public.rag_corpus_provider_dispatch(uuid,text,text,uuid,bigint,integer,text,uuid,text,jsonb)'));
+ assert.ok(captured.values[1].includes('public.rag_read_corpus_provider_dispatch(uuid,text,text,bigint,integer,text,integer,integer)'));
+ assert.equal(captured.values[2].length,56);
+ assert.ok(captured.values[2].includes('public.rag_corpus_root_intent_digest(uuid)'));
+ assert.ok(captured.values[2].includes('public.rag_assert_corpus_trusted_seal_owner(public.corpus_trusted_seal_attempts,uuid)'));
+ assert.ok(captured.values[2].includes('public.rag_publication_writer_fingerprint_before_corpus_dispatch(uuid)'));
+ assert.ok(captured.values[2].includes('public.rag_corpus_dispatch_pin(public.corpus_provider_operations,text)'));
+ assert.ok(captured.values[2].includes('public.rag_assert_corpus_feed_headers(public.corpus_build_requests)'));
+ assert.ok(captured.values[2].includes('public.rag_corpus_shard_input_digest(uuid,text,text,integer)'));
+ assert.ok(captured.values[2].includes('public.rag_corpus_build_snapshot(text,text,jsonb)'));
+ assert.match(captured.sql,/private_helpers/);
+ assert.match(captured.sql,/has_any_column_privilege/);assert.match(captured.sql,/corpus_build_requests/);
+ for(const rows of [[],[{ready:false}],[{ready:true},{ready:true}],[{ready:'true'}]])await assert.rejects(assertCorpusBuildOperatorPostgresCapability({async query(){return{rows};}}),/capability/);
+});

@@ -19,6 +19,7 @@ function excludeRawStandaloneSources(...directories: string[]): string[] {
 }
 
 const isStaticExport = process.env.STATIC_EXPORT === 'true';
+const projectRoot = process.cwd();
 const configuredRagBasePath = process.env.RAG_BASE_PATH?.replace(/\/+$/, '');
 const ragBasePath = configuredRagBasePath || (isStaticExport ? '/rag-system' : '');
 
@@ -27,6 +28,8 @@ if (ragBasePath && (!ragBasePath.startsWith('/') || ragBasePath === '/')) {
 }
 
 const nextConfig: NextConfig = {
+  // Build scripts run from this app; parent workspaces must not relocate its server or migrations.
+  outputFileTracingRoot: projectRoot,
   ...(process.env.RAG_PUBLICATION_ISOLATED_APP === 'true' ? { distDir: '.next-publication' } : {}),
   /* config options here */
   ...(isStaticExport ? {
@@ -84,6 +87,17 @@ const nextConfig: NextConfig = {
       'src/lib/rag/multimodal',
       'src/lib/mirofish'
     ),
+    '/api/v1/chat/completions': excludeRawStandaloneSources(
+      'src/lib/rag/core',
+      'src/lib/rag/multimodal'
+    ),
+    '/api/mcp': excludeRawStandaloneSources(
+      'src/lib/rag/core',
+      'src/lib/rag/multimodal'
+    ),
+    '/api/knowledge-bases/*/preview': excludeRawStandaloneSources(
+      'src/lib/rag/multimodal'
+    ),
     '/api/pipeline': excludeRawStandaloneSources(
       'src/lib/rag/multimodal'
     ),
@@ -92,6 +106,9 @@ const nextConfig: NextConfig = {
       'src/lib/rag/multimodal'
     ),
     '/api/documents': excludeRawStandaloneSources(
+      'src/lib/rag/multimodal'
+    ),
+    '/api/documents/lifecycle': excludeRawStandaloneSources(
       'src/lib/rag/multimodal'
     ),
     '/api/documents/publications': excludeRawStandaloneSources(
@@ -105,6 +122,7 @@ const nextConfig: NextConfig = {
   // can select their ESM exports only. Carry both distributions and the
   // transitive LangChain packages so standalone has the CJS entry points too.
   outputFileTracingIncludes: {
+    '/*': ['db/postgres/migrations/*.sql'],
     '/api/ask': [
       'node_modules/.pnpm/sharp@*/node_modules/sharp/build/Release/*.dll',
       'node_modules/.pnpm/onnxruntime-node@*/node_modules/onnxruntime-node/bin/napi-v3/win32/**/*',
@@ -112,7 +130,7 @@ const nextConfig: NextConfig = {
   },
   
   // Turbopack 配置（Next.js 16+ 默认使用 Turbopack）
-  turbopack: {},
+  turbopack: { root: projectRoot },
 };
 
 export default nextConfig;

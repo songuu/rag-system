@@ -4,7 +4,19 @@ import { pathToFileURL } from 'node:url';
 import path from 'node:path';
 import test from 'node:test';
 
+const oidcRuntimeFixture = 'data:text/javascript,' + encodeURIComponent(`
+export async function resolveOidcRagContext(_request, options) {
+  return { actorId: 'oidc-prepared-actor', tenantId: 'tenant-a', corpusId: 'corpus-a',
+    role: 'owner', accessMode: 'oidc', enforceIsolation: true,
+    runtimeAdministrator: true, requestId: options.requestId };
+}
+`);
+const resolvedModules = [];
 registerHooks({ resolve(specifier, context, nextResolve) {
+  resolvedModules.push(specifier);
+  if (specifier === './auth-runtime' && context.parentURL?.endsWith('/security/request-context.ts')) {
+    return { url: oidcRuntimeFixture, shortCircuit: true };
+  }
   if (specifier === 'next/server') return nextResolve('next/server.js', context);
   if (specifier.startsWith('@/')) return nextResolve(pathToFileURL(path.resolve('src', specifier.slice(2)) + '.ts').href, context);
   try { return nextResolve(specifier, context); }
@@ -52,5 +64,27 @@ test('nonempty history requires the current authenticated conversation partition
     await assert.rejects(prepareAskRequest(build([], partition), 'request-empty-switched'), { code: 'CONVERSATION_PARTITION_MISMATCH', status: 409 });
   } finally {
     for (const key of keys) if (before[key] === undefined) delete process.env[key]; else process.env[key] = before[key];
+  }
+});
+
+test('OIDC durable preparation stops before loading Ask runtime or durable providers', async () => {
+  const previousMode = process.env.RAG_ACCESS_MODE;
+  process.env.RAG_ACCESS_MODE = 'oidc';
+  const start = resolvedModules.length;
+  try {
+    const request = body => new NextRequest('http://localhost/api/ask', {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ question: 'a scoped document question', storageBackend: 'milvus', ...body }),
+    });
+    await assert.rejects(prepareAskRequest(request({ executionMode: 'durable' }), 'oidc-prepare'), {
+      code: 'OIDC_DURABLE_UNSUPPORTED', status: 422,
+    });
+    const prepared = await prepareAskRequest(request({ executionMode: 'sync' }), 'oidc-sync-prepare');
+    assert.equal(prepared.securityContext.actorId, 'oidc-prepared-actor');
+    assert.equal(prepared.input.executionMode, 'sync');
+    assert.equal(resolvedModules.slice(start).some(specifier => /(?:^\.\/runtime$|durable-(?:ask|workflow|result))/.test(specifier)), false);
+  } finally {
+    if (previousMode === undefined) delete process.env.RAG_ACCESS_MODE;
+    else process.env.RAG_ACCESS_MODE = previousMode;
   }
 });

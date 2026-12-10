@@ -1,0 +1,15 @@
+{
+  "provenance": "Generated synthetic PDF contracts using reportlab invariant=1; scan is one raster image with no text layer. No business data or human quality gold.",
+  "pageSize": [
+    612,
+    792
+  ],
+  "layout": {
+    "sha256": "fa8505cfd420c26e1624c1468d888f2189b7b0fc99308b8444ce62a4e3e5a400",
+    "bytes": 1797
+  },
+  "scan": {
+    "sha256": "cb70a13884df60e5aeffe21843d261072bce27f35a10e2f826e45d4640e24bb6",
+    "bytes": 26865
+  }
+}

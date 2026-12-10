@@ -527,7 +527,8 @@ export class FilePdfAssetStore implements PdfAssetStore {
     rootDir = path.join(process.cwd(), 'uploads', 'pdf-visual-assets-v1'),
     options: PdfAssetStoreOptions = {}
   ) {
-    this.rootDir = path.resolve(rootDir);
+    // Runtime storage must not make the compiler package neighboring workspace data.
+    this.rootDir = path.resolve(/*turbopackIgnore: true*/ rootDir);
     this.limits = resolveStoreLimits(options.limits);
     this.retention = resolveStoreRetention(options.retention);
     assertGcManifestBudget(this.limits, this.retention);

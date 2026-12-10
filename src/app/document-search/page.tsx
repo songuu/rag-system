@@ -1,6 +1,7 @@
 import type { Metadata } from 'next';
 import KnowledgeWorkspaceNav from '@/components/KnowledgeWorkspaceNav';
 import DocumentSearchWorkspace from '@/components/documents/DocumentSearchWorkspace';
+import KnowledgeWorkspaceShell from '@/components/documents/KnowledgeWorkspaceShell';
 import styles from '@/components/documents/KnowledgeWorkspace.module.css';
 
 export const metadata: Metadata = {
@@ -18,11 +19,12 @@ export default async function DocumentSearchPage({
   const initialDocumentId = firstValue(params.documentId);
   return (
     <div className={styles.page}>
-      <KnowledgeWorkspaceNav active="search" />
+      <KnowledgeWorkspaceShell navigation={<KnowledgeWorkspaceNav active="search" />}>
       <DocumentSearchWorkspace
         initialQuery={initialQuery}
         initialDocumentId={initialDocumentId}
       />
+      </KnowledgeWorkspaceShell>
     </div>
   );
 }

@@ -1,5 +1,7 @@
 "use client";
 
+import { ragAuthFetch as fetch } from '@/lib/security/auth-client';
+
 import { useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { ArrowLeft, Braces, Check, ChevronRight, Clock3, Copy, Eye, EyeOff, FileClock, KeyRound, LoaderCircle, Plus, Save, Settings2, Sparkles, X } from "lucide-react";

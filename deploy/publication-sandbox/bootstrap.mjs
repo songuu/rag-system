@@ -109,6 +109,18 @@ export async function bootstrapSandbox(config) {
   } finally { await milvus.closeConnection(); }
 }
 
+export async function assertAnonymousMilvusDenied(client) {
+  let rejected = false;
+  try {
+    const result = await client.listUsers();
+    rejected = (result?.status ?? result)?.error_code === 'PermissionDenied';
+  } catch (error) {
+    // gRPC PERMISSION_DENIED / UNAUTHENTICATED are evidence; transport failures are not.
+    rejected = error?.code === 7 || error?.code === 16;
+  }
+  if (!rejected) throw new Error('Milvus anonymous access was not explicitly rejected.');
+}
+
 /** A diagnostic, not proof of exclusive publishers or of drained remote RPCs. */
 export async function verifySandbox(config) {
   const c = config.credentials;
@@ -152,10 +164,7 @@ export async function verifySandbox(config) {
   const writer = milvusClient(config, 'pub_writer', c.milvusWriter);
   const anonymousMilvus = milvusClient(config);
   try {
-    let rejected = false;
-    try { const result = await anonymousMilvus.listUsers(); rejected = (result?.status ?? result)?.error_code !== 'Success'; }
-    catch { rejected = true; }
-    if (!rejected) throw new Error('Milvus anonymous access was not rejected.');
+    await assertAnonymousMilvusDenied(anonymousMilvus);
     const users = await admin.listUsers(); assertStatus(users, 'Milvus user inventory');
     if ([...(users.usernames ?? [])].sort().join(',') !== 'pub_reader,pub_writer,root') {
       throw new Error('Milvus user inventory is not isolated.');

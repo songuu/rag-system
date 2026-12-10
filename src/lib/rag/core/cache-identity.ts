@@ -20,6 +20,7 @@ export interface RagCacheIdentityInput {
   kind: 'answer' | 'context';
   tenantId: string;
   corpusId: string;
+  actorId?: string;
   corpusVersion: string;
   contextDigest: string;
   documentVersions: readonly string[];
@@ -52,6 +53,7 @@ export function createRagCacheIdentity(
     kind: input.kind,
     tenantId: required(input.tenantId, 'tenantId'),
     corpusId: required(input.corpusId, 'corpusId'),
+    ...(input.actorId === undefined ? {} : { actorId: required(input.actorId, 'actorId') }),
     corpusVersion: required(input.corpusVersion, 'corpusVersion'),
     contextDigest: required(input.contextDigest, 'contextDigest'),
     documentVersions: normalizeVersions(input.documentVersions),

@@ -1,3 +1,5 @@
+import { ragAuthFetch as fetch } from './security/auth-client';
+
 export interface SessionModelConfig {
   llm: { provider: string; model: string };
   embedding: { provider: string; model: string; dimension: number };

@@ -2,6 +2,10 @@ import type { RagEvidence } from '../core/types';
 
 export const COMPARISON_RERANK_SCORE_FLOOR = 0.001;
 
+export function isComparisonQuestion(question: string): boolean {
+  return /(比较|对比|差异|不同|区别|compare|difference|versus|\bvs\b)/i.test(question);
+}
+
 export const PARTIAL_COMPARISON_SOURCE_SCHEMA = {
   type: 'object', properties: {
     coverage: { type: 'string', enum: ['complete', 'partial', 'none'] },
@@ -15,7 +19,7 @@ export async function resolvePartialComparisonAnswer(input: {
   selectEvidence: (allowedNumbers: readonly number[]) => Promise<unknown>;
   generateAnswer: () => Promise<string>;
 }): Promise<string> {
-  if (!/(比较|对比|差异|不同|区别|compare|difference|versus|\bvs\b)/i.test(input.question)
+  if (!isComparisonQuestion(input.question)
     || input.evidence.length === 0) return input.generateAnswer();
   // Only apply this near-zero floor when every score uses the bounded scale.
   // Out-of-range raw scores and absent scores retain the original selection path.

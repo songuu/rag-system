@@ -59,8 +59,9 @@ export function preparePipelinePublication(input: PipelinePublicationInput): Pre
   const asset = preparePublicationAsset({
     tenantId, corpusId, documentId: input.documentId,
     sourceBytes: input.sourceBytes, sourceIdentityBytes: input.sourceIdentityBytes,
-    originalName: input.originalName, contentType: input.contentType, sourceKind: input.sourceKind,
+    originalName: input.originalName, contentType: input.contentType, sourceKind: input.sourceKind, documentMetadata:input.documentMetadata,
     embedding: input.embedding, splitter: input.splitter,
+    lexicalProfile: input.lexicalProfile,
     chunks: input.documents.map((item, index) => {
       const chunk = item.metadata;
       if (chunk.tenantId !== tenantId || chunk.tenant_id !== tenantId || chunk.corpusId !== corpusId

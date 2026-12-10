@@ -6,7 +6,7 @@ export const runtime = 'nodejs';
 const headers = {
   'Cache-Control': 'private, no-store',
   Pragma: 'no-cache',
-  Vary: 'Authorization, X-Rag-Corpus-Id',
+  Vary: 'Authorization, Cookie, X-Rag-Workspace-Id, X-Rag-Corpus-Id',
   'X-Content-Type-Options': 'nosniff',
 };
 

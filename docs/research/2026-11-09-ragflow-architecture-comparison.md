@@ -489,17 +489,19 @@ RAGFlow 单独部署就要求 16 GB 以上内存 [H]，内置 MySQL、Redis、Mi
 
 | 优先级 | 事项 | 落点 | 验收依据 |
 | --- | --- | --- | --- |
-| P0 | 解析器插件接口 + 一个版面解析 sidecar + 基于块的 chunkProfile（general/heading/table-row/page/one） | T06 | 代表样本在 T12a 上的 Recall@10 与引用可回读不劣化；预览与入库同 hash；AC-03、AC-05、AC-09、AC-14 |
-| P0 | ES 中文分析子字段 + weighted 融合选项 + 分阶段阈值 | T09 | 中文子集的 Recall@10/MRR 对照 `cjk` 基线；AC-04、AC-07 |
-| P0 | 可调参的检索测试台（复用 T09 执行服务） | T10 | 三个入口执行一致；AC-03、AC-04 |
-| P1 | 自动关键词/问题增强（成本计入 T13） | T06/T09 之后 | 对照无增强基线；记录入库 token 成本 |
-| P1 | 元数据 schema 与过滤 | T04/T09 | metadataFilter 只能引用已定义字段（计划 §4） |
-| P1 | PDF 坐标高亮引用 | T11（依赖 T06 的 bbox） | 引用定位与原文一致；撤回后不可预览 |
-| P1 | OpenAI 兼容 `/v1/chat/completions` + 按知识库授权的 API Key | T03 之后 | AC-01、AC-02 权限矩阵 |
-| P2 | RAPTOR 或社区摘要，用于全局归纳题（与 Neo4j U4 二选一，先评测） | 独立任务 | 同语料对比主题覆盖、事实支持与成本 |
-| P2 | 入站连接器（S3/WebDAV/Confluence），复用 T05 任务队列 | 独立任务 | 增量同步、撤回传播、权限映射 |
-| P2 | 只读检索 MCP Server | 独立任务 | scope 由凭据决定，不由工具参数决定 |
+| P0 | 解析器插件接口 + 一个版面解析 sidecar + 基于块的 chunkProfile（general/heading/table-row/page/one） | T06；[真实 Docling 合成合同验收](../runbooks/docling-sidecar-validation.md)、[知识库显式 OCR](../runbooks/docling-knowledge-ocr.md) 本地通过；2026-11-20 [无分隔符文本准备快路径](../runbooks/document-preparation.md) 完成等价与性能对照，质量门禁仍待金标 | 代表样本在 T12a 上的 Recall@10 与引用可回读不劣化；预览与入库同 hash；小样本性能不代替AC-14容量验收；AC-03、AC-05、AC-09、AC-14 |
+| P0 | ES 中文分析子字段 + weighted 融合选项 + 分阶段阈值 | T09；2026-11-11 [可选有界 rerank](../runbooks/publication-rerank.md) 接入共享 Ask/检索执行器，默认关闭；dense/rerank 阶段阈值本地合同通过，云重排评测待不可变模型身份 | 中文子集的 Recall@10/MRR 对照 `cjk` 基线仍待人工金标；AC-04、AC-07 |
+| P0 | 可调参的检索测试台（复用 T09 执行服务） | T10；2026-11-11 [实际阶段候选](../runbooks/publication-candidate-stages.md) 展示及[评测观测校验](../runbooks/publication-stage-evaluation.md) 本地通过，省略/缺失不回填指标；未验证重排 revision 的评测明确阻断 | 工程阶段记录及完整性已验，三个入口质量门禁尚未整体完成；AC-03、AC-04 |
+| P1 | 自动关键词/问题增强（成本计入 T13） | T06/T09 之后；2026-11-10 [离线实验](../runbooks/chunk-enrichment-experiment.md) 已接通真实分块、有界候选与逐次用量观察；在线接入仍待T13 | 对照无增强基线；记录入库 token 成本；未将合成样本当作质量验收 |
+| P1 | 元数据 schema 与过滤 | T04/T09/T10；2026-11-10 [自定义文档元数据](../runbooks/custom-document-metadata.md) API、上传/检索界面及管理员schema/默认过滤编辑器本地接通；草稿/激活沿用T04，字段变化仍待重建 | metadataFilter 只能引用已定义字段（计划 §4）；快照绑定scope/修订；未知配置写入按head核对，不自动重发 |
+| P1 | PDF 坐标高亮引用 | T11（依赖 T06 的 bbox）；2026-11-10 [页图与坐标预览](../runbooks/pdf-citation-preview.md) 本地实现和合成合同已验，未作真实语料金标质量结论 | 引用定位与原文一致；撤回后不可预览 |
+| P1 | OpenAI 兼容 `/v1/chat/completions` + 按知识库授权的 API Key | T03之后；2026-11-11 [有限兼容接口](../runbooks/openai-compatible-chat.md) 支持JSON和原生最终答案的SSE交付；正式网关仍待发布gate | AC-01、AC-02；生成后再鉴权、SDK流消费/取消、无虚构usage；T09逐token执行未由本批替代 |
+| P2 | RAPTOR 或社区摘要，用于全局归纳题（与 Neo4j U4 二选一，先评测） | 独立任务；2026-12-08 已落地 [raptor-summary-tree.ts](../../src/lib/rag/retrieval/raptor-summary-tree.ts)、[global-summary-comparison.ts](../../src/lib/rag/eval/global-summary-comparison.ts) 与实验脚本 `scripts/run-raptor-vs-community-experiment.mjs`（含撤回过滤与用量观测） | 同语料合成对照验证 13/13 通过、零陈旧泄漏；人工金标仍为 `humanGoldVerified=false`，正式采用须结合 T12a/T13 |
+| P2 | 入站连接器（S3/WebDAV/Confluence），复用 T05 任务队列 | 独立任务；[Confluence 观察及离线准备](../runbooks/confluence-connector-observation.md)、[WebDAV 单个/整批/增量文档准备](../runbooks/webdav-connector-observation.md) 本地合同通过；2026-11-24补齐 [S3 观察及单个/整批/增量条件准备](../runbooks/s3-connector-observation.md)；2026-11-25补 [稳定来源文档身份清单](../runbooks/connector-document-identities.md)；2026-11-30补齐授权预检、首次持久绑定及T05原子接收；2026-12-01补齐发布前版本历史/CAS替换及旧任务取消（隔离PG实测）；已接通正式撤回与新版本T05接收的单事务交接（0052，隔离SQL发布实测）；S3与WebDAV条件GET/当前T06/T05首次接收桥接本地实测通过；Confluence当前页版本/ADF核对及文本投影/T06/T05首次接收也已隔离PG验收；三来源条件读取后发布前CAS替换已接通并隔离PG验证；显式正式撤回旧发布与新T05原子接收桥接也已三源隔离PG验收；三源首次接收到默认Worker准备/正式队列交接已回环HTTP+隔离PG验收（固定向量，未发布）；普通替换及embedding期间替换的旧Worker围栏也已三源实测；显式正式撤回后的默认Worker回滚/UNKNOWN交接也已三源验证（旧版SQL合成发布）；领取后begin的当前授权/配置/撤回队列及逻辑幂等门禁已三源实测；三源有效发布租约/资产暂存回读及缺后端身份拒发、旧入口绕过拒绝已验；暂存读取失效、failed同operation不可复活和final publish当前授权/配置重检已验；Milvus/ES缺seal逐项拒绝及双合成seal的原生SQL发布/引用/重放已验；生产intent预留/确认丢失核对与queued-staging-published队列状态SQL关联已验，发布后正式撤回的inactive/引用拒读/UNKNOWN核对也已验证；显式reenable真实adapter接受/UNKNOWN核对、新代际不得复用seal与接受不active已验；新代合成SQL重新发布/实时启用与旧引用边界已验（非完整runtime）；真实源同步、权限传播与完整provider发布尚未整体接通 | Confluence修改集与WebDAV条件GET/真实T06 hash、选择预校验/来源快照/累计资源边界已验；WebDAV支持TXT/Markdown/PDF/DOCX及增量；S3支持固定bucket/prefix的签名观察、单个/整批/同源差集If-Match GET与真实T06准备，共用选择/来源/累计预算预验、prefix/marker不读；三类来源的逻辑身份绑定scope/connector/远端命名空间，内容与读取身份变化保持逻辑ID，状态仍unbound；增量只准备新增/属性变化对象，旧观察不作为已提交基线；扫描PDF不执行OCR，未变化内容不复用；均不递归，不把不再可见当删除、不推进checkpoint；完整同步与权限映射仍待后续 |
+| P2 | 只读检索 MCP Server | 独立任务；2026-11-10 本地有限实现与协议验收完成，生产开放待既有发布 gate | scope 由凭据决定，不由工具参数决定；见 [接入手册](../runbooks/readonly-retrieval-mcp.md) |
 | 不做 | 低代码 Agent 画布、代码沙箱、Text2SQL | — | 暂无需求，且与首版非目标冲突 |
+
+2026-11-11 问答展示补充：[受限判断与引用输出](../runbooks/answer-citation-presentation.md) 已有真实页面样例及工程回归。正向判断可输出完整原文依据；已识别否定/歧义问法明确限制当前能力，未把保守提示当作答否或语义质量通过。该补充不替代本表中的人工金标、Recall/MRR、授权映射或生产发布门禁。
 
 ## 11. 风险与注意事项
 
@@ -547,3 +549,211 @@ RAGFlow 单独部署就要求 16 GB 以上内存 [H]，内置 MySQL、Redis、Mi
 - [RAG 评测](../architecture/rag-evaluation.md)
 - [问答入口能力路由](../architecture/conversation-routing.md)
 - [Dify/Coze/rag-system 能力对照（2026-05-25）](2026-05-25-platform-capability-matrix.md)
+
+## 14. 2026-11-30 连接器首次持久绑定验收
+
+在既有来源身份清单之后，完成已接受上传任务的只读授权预检及首次持久绑定，见[运行手册](../runbooks/connector-document-identities.md)。新迁移0049保存来源逻辑ID与实际upload文档ID的关联收据；事务重新检查当前授权、任务归属、原件SHA/长度及活动配置。相同绑定幂等重放，不同绑定明确冲突；本批不替换映射，不派发或发布任务，不推进checkpoint。
+
+真实隔离PostgreSQL验收通过（1/1，0跳过）：受限应用角色默认无新表权限，显式SELECT/INSERT后验证首次写入、重试、双独立连接并发只生成一条收据、冲突拒绝、禁止UPDATE、缺失/null字段拒绝、成员撤销、任务取消、配置漂移，以及COMMIT确认丢失后按原UUID核对。报告：`.codex-tmp/t08-provider-dispatch-drill-632b398fd7e221f6.json`；49个迁移只应用于临时无持久卷夹具，provider/model调用均为0，容器和临时凭据已清理。旧0001–0048保持不变，未迁移业务库。
+
+定向回归66通过、1个实库默认跳过；迁移器18/18通过；文档入库回归1343通过、73个显式环境门禁跳过、0失败。最终TypeScript、定向ESLint及后端/安全复审通过。收据固定`sourceAclMapping=unverified`，仅确认调用方字节匹配已接受上传；本结果不代替真实源端ACL/条件读取、完整同步、人工金标质量或生产发布验收。下一步仍需设计来源版本变化时的绑定替换及T05实际交接。
+
+## 15. 2026-11-30 连接器原件与T05任务原子接收
+
+新增可信服务端`acceptAndBind`，复用已有T05存储，使原件、排队任务和首次映射在同一事务提交。沿用活动配置修订、当前授权、统一发布接收开关和受限数据库LOGIN能力门禁，不新增HTTP入口、迁移或自动来源抓取。版本替换仍拒绝覆盖旧映射，后续需独立设计历史/CAS及撤回。
+
+隔离PG实际1/1通过，0跳过；报告`.codex-tmp/t08-provider-dispatch-drill-9697c9717f34c06f.json`。验证并发幂等、冲突及插入后故障的原件/任务/收据整体回滚、取消/暂停、未知提交按原UUID核对，并以真实T05租约领取和读源接口读回一致字节。生产能力检查要求受限角色真实LOGIN，owner及owner SET ROLE均拒绝。provider/model调用为0，未执行Worker准备或发布；临时容器/凭据清理完成，业务库未迁移或写入。
+
+定向工程回归68通过、1个实库默认跳过；文档入库回归1345通过、73个环境门禁跳过、0失败；TypeScript、定向ESLint及后端/安全复审通过。该补充只验证来源原件进入T05的事务合同，未验证真实源ACL/条件读取、完整同步、版本替换、checkpoint或人工金标质量。
+
+## 16. 2026-12-01 发布前版本历史与CAS替换
+
+新增0050，保留0049锚点和收据原文，并回填版本1；版本历史和接收head通过同scope/逻辑来源/request/digest/revision的复合外键绑定。`acceptReplacement`要求旧UUID、收据摘要和revision均匹配，原子取消旧queued/running任务、接收新原件与T05任务、追加历史并更新head。failed/cancelled旧任务保持终态，其他actor或凭据不能接管。该head只表示接收版本，不是检索发布指针。
+
+旧任务prepared或已观察到发布队列记录时，明确返回`CONNECTOR_MAPPING_WITHDRAWAL_REQUIRED`并整体拒绝。发布后版本替换仍需对接正式撤回，未以普通任务取消替代。沿用现有接收开关、授权和配置门禁；新表权限手动配置，历史无UPDATE/DELETE接口，保留历史会限制上传任务删除。未迁移业务库，未修改0001–0049。
+
+真实隔离PG 1/1通过、0跳过，报告`.codex-tmp/t08-provider-dispatch-drill-8e0d9428fdb835ed.json`。包括第二临时数据库的0049存量升级、原账本checksum保持和二次0迁移，版本v1–v4历史、并发CAS一成一败、旧租约heartbeat/handoff失效、head更新后故障/取消/暂停整体回滚、未知提交按原UUID核对、跨actor拒绝及合成prepared头阻断。provider/model调用均为0，容器及临时凭据已清理；不代替真实发布/撤回、源ACL或人工金标质量验收。
+
+定向回归70通过、1个实库默认跳过，迁移器19/19通过；文档入库回归1381通过、73个环境门禁跳过、0失败；TypeScript、定向ESLint及后端/安全最终复审通过。后续继续接入已进入发布流程的旧版本撤回及其替换门禁。
+
+## 17. 2026-12-01 正式撤回与新版本原子接收
+
+`acceptReplacementWithWithdrawal`显式接受来源绑定CAS及独立的发布生命周期revision/新撤回UUID，复用正式revoke协议撤回旧文档、取消旧发布队列，再接收新T05任务并记录历史。撤回后任何失败或取消均由同一最外层事务回滚；提交确认丢失按新上传原UUID及原撤回身份核对。旧撤回UUID已消费时不能开启新替换，防止后来重新发布的旧文档误用旧收据。普通发布前替换接口的阻断保持。
+
+新增0052为历史记录撤回证据，以复合FK精确绑定旧scope/doc/actor/revision/revoke收据，不新增私表权限、不改既有撤回函数。当前scope排他配置锁串行化普通撤回与替换；双连接用`pg_blocking_pids`和未获advisory锁验证阻塞，再确认旧revision冲突。原锁序疑虑经核对0028实现排除，未将串行化测试当作旧死锁复现。
+
+真实隔离PG 1/1通过、0跳过，报告`.codex-tmp/t08-provider-dispatch-drill-53cc228c31030058.json`，应用52迁移；真实协议+合成SQL封存验证旧发布退出视图、旧引用/暂存lease失效、队列取消、失败可见性回滚、历史证明及未知提交重放，以及owner夹具恢复重新发布后拒旧收据。provider/model调用为0，保留原件/发布资产，无物理删除；容器和凭据已清理。业务库未迁移，0001–0051未由本项修改。
+
+定向71通过、1个实库默认跳过；迁移器19/19；文档回归1390通过、73个环境门禁跳过、0失败；TypeScript、定向ESLint和最终复审通过。新版本只进入T05，准备/发布前可能存在检索空档；不宣称新版本已发布，也不代替真实provider、HTTP重新启用、真实源条件/ACL或人工金标质量验收。
+
+## 18. 2026-12-01 S3条件读取、当前T06与T05首次接收
+
+新增可信服务端S3单文档桥接，复用已观察对象的签名If-Match读取、响应ETag/字节和格式校验，再按当前知识库配置及Worker metadata执行真实T06准备，原子接收原件、任务与绑定。授权在读取前、读取后、准备后检查；写事务再次核对活动修订和完整knowledgeIdentity摘要。可选expectedChunkHash持久化至现有T05，由Worker准备时复核。无新迁移或HTTP入口，不加载源环境凭据、不接受外部离线回执替代GET。
+
+真实隔离PG 1/1通过、0跳过，报告`.codex-tmp/t08-provider-dispatch-drill-b2ac2ca07c3c6001.json`。显式以本机builtin revision初始化测试知识库，其他夹具默认不变；6次合成源GET验证首次/幂等、412或读取中撤权零写、配置摘要围栏、未知提交核对；timer和单调绝对截止双重校验，事务写入后过期也整笔回滚。由真实T05 claim/readSource读回原件，再以任务配置和Worker metadata重算T06，hash与保存的预览hash相等。未调用真实AWS/模型/检索后端或执行Worker embedding/发布，临时容器和凭据已清理，业务库未写入。
+
+最终定向77通过、1个实库默认跳过；文档入库1396通过、73个环境门禁跳过、0失败；全仓TypeScript、定向ESLint及最终复审通过。附带修复共享文档页能力空值和快照归属render-ref问题，保留跨scope隔离；桥接/预算/两份工作区行为定向39/39通过。本批只接首次接收，不自动覆盖已有来源head或推进checkpoint；WebDAV/Confluence桥接、真实源权限与完整发布验收仍按后续门禁推进。来源读证据不替代源ACL授权，publication/production状态保持false。
+
+## 19. 2026-12-01 WebDAV条件读取与T05首次接收
+
+新增可信服务端WebDAV桥接，选择唯一已观察规范href，沿用原Basic/If-Match/ETag及字节预算读取。集合、缺失或不安全href拒绝，凭据在首次等待前固定。提取`conditional-source-ingestion`共用三次授权、当前T06及Worker metadata、配置摘要和分块hash、单调截止和T05事务接收；S3旧API/schema/错误前缀保持，避免两套授权和预算逻辑分叉。
+
+真实隔离PG 1/1通过、0跳过，报告`.codex-tmp/t08-provider-dispatch-drill-e60ba8c4495582e2.json`。6次合成WebDAV条件GET验证首次/幂等、412零写、读取中撤权零写、UNKNOWN按原UUID核对；真实claim/readSource回读后重算T06 hash匹配已存预览hash，输出不含用户名、密码或Basic串。原S3 6次条件GET、配置及单调预算回滚同时通过。未调用真实源/模型/检索后端、未执行Worker embedding或发布，容器及凭据清理完成。
+
+最终定向82通过、1个实库默认跳过；两类源单元10/10通过；文档入库1401通过、73个环境门禁跳过、0失败；TypeScript、定向ESLint及后端/安全最终复审通过。无新迁移、HTTP入口或业务库写入；仍只首次接收，不自动替换或推进checkpoint。Confluence条件/ADF投影桥接、真实源权限传播和完整发布验收继续按后续门禁推进。
+
+## 20. 2026-12-01 Confluence条件读取与ADF投影桥接
+
+已接通可信服务端单页桥接：首次等待前固定配置、凭据、观察与所选pageId，读取当前页而非历史版本回退，核对space/current状态、ID、版本、标题及完整规范ADF摘要和长度。复用严格`confluence-adf-text/v1`投影；T05保存带来源/版本绑定头的生成文本，原始ADF不保留。回执明确generated-adf-projection、originalBodyRetained=false、版本/正文匹配与原ADF/投影摘要，不虚构ETag证明。具体合同见[运行手册](../runbooks/connector-document-identities.md)。
+
+沿用共用三次授权、当前知识库T06及Worker metadata、配置摘要/分块hash、timer及单调截止、原子首次接收与UNKNOWN核对。严格ADF节点白名单，不执行宏/媒体URL。新增单页读取的提前失败、超限、取消及非配合fetch迟到响应清理，已按独立复审反馈补reader释放与迟到body取消回归。
+
+真实隔离PG 1/1通过、0跳过，报告`.codex-tmp/t08-provider-dispatch-drill-2b5fad0dd7c5dde4.json`。8次注入Confluence GET验证首次/重放、版本及同版本正文变化零写、不支持ADF零写、读取中撤权零写、UNKNOWN原UUID核对；真实claim/readSource回读生成投影，任务配置及Worker metadata重算T06 hash与持久预览相同。S3/WebDAV各6次GET同时回归，52个迁移仅应用临时库，容器及凭据已清理。真实源/模型/检索后端RPC为0，未执行Worker embedding或发布，未新增迁移、HTTP入口或业务库写入。
+
+定向90通过、1个实库默认跳过；三类来源独立单元18/18通过；文档入库1411通过、73个环境门禁跳过、0失败；最终TypeScript、定向ESLint及后端/安全复审通过。当前页一致性只代表读取时核对，不是远端与本地COMMIT的跨系统事务，也不是源ACL授权。首次接收不自动覆盖来源head或推进checkpoint，真实源权限传播、完整发布及人工金标质量验收仍保留后续门禁。
+
+## 21. 2026-12-01 三来源条件读取与发布前CAS替换
+
+新增S3/WebDAV/Confluence可信服务端替换入口，共用原条件读取、当前T06准备、授权及配置/hash/绝对截止围栏，将已验证源内容交给既有`acceptReplacement`。严格五字段输入包含显式旧requestId、绑定摘要和绑定修订，复用存储层同一前驱验证器并在首次await前固定；首次接收仍严格原四字段，不从额外expected/withdrawal猜测操作，也不自动选择旧head。
+
+旧任务取消、新原件/T05任务、历史与head的CAS切换在同一事务；旧运行lease不能再heartbeat/handoff，新任务仍须Worker按任务配置/metadata重算T06及校验hash。回执新增operation=replace-before-publication，未将新T05接收当作准备或发布完成。prepared或已有发布队列观察的旧任务继续要求正式撤回；本入口不接withdrawal、不调用撤回协议或推进checkpoint。Confluence入队仍是有版本绑定的生成投影，原ADF不保留。合同见[运行手册](../runbooks/connector-document-identities.md)。
+
+真实隔离PG 1/1、0跳过，报告`.codex-tmp/t08-provider-dispatch-drill-357a2b76829089fa.json`。三来源各13次注入GET覆盖条件失败/读取中撤权零写、head更新后故障/取消/单调过期整体回滚、v2切换及幂等、陈旧CAS拒绝、旧lease失效、双独立受限LOGIN同前驱CAS单胜、v4 UNKNOWN原UUID核对与重放；实际claim/readSource及Worker metadata/任务配置重算T06 hash匹配。prepared阻断为明确SQL合成状态，不代替provider发布验收。原首次接收S3/WebDAV各6次、Confluence8次同时回归；52迁移仅临时无卷库，provider/model调用为0，容器与凭据清理完成。
+
+定向108通过、1个实库默认跳过；三来源首次/替换独立单元36/36；完整文档回归1429通过、73个环境门禁跳过、0失败；TypeScript、定向ESLint及后端/安全复审通过。无新增迁移、HTTP入口或业务库写入，不依赖人工金标。条件读取到正式撤回的桥接、真实源ACL传播和完整provider发布仍待后续；属性相同或本轮不可见不自动证明可复用、可删除或可推进已提交同步基线。
+
+## 22. 2026-12-01 三来源条件读取与正式撤回替换桥接
+
+S3/WebDAV/Confluence新增独立`WithWithdrawal`可信服务端入口。输入严格六字段：原四字段、旧绑定CAS及独立撤回UUID/旧发布revision；复用原存储验证器在首次await前固定。共享流程用显式first/replace/withdraw三分支，旧首次/普通替换入口仍拒绝撤回参数；只有新入口能调用已有`acceptReplacementWithWithdrawal`，不降级或自动选择撤回身份。
+
+新内容先通过条件读取、当前T06及三次授权，再在同一事务正式revoke旧发布、取消旧队列、接收新原件/T05并切换来源绑定head/历史。保留原授权/配置摘要/hash/绝对截止围栏，提交前任何失败均恢复旧可见性。回执operation=replace-with-withdrawal并携带原正式撤回证明，资产不物理删除；新版本仍只进入T05，可能存在检索空档，未宣称准备/发布完成。Confluence保持生成投影而非原ADF，所有来源ACL/checkpoint/production边界不变。合同见[运行手册](../runbooks/connector-document-identities.md)。
+
+真实隔离PG 1/1、0跳过，报告`.codex-tmp/t08-provider-dispatch-drill-9fe8cc68dccf5ea8.json`。三来源各17次注入GET覆盖条件/读取中撤权/错误两类CAS/跨actor拒绝；head更新后故障/取消/单调过期/暂停均恢复旧view/head/队列且总计不变；双独立受限LOGIN仅一个撤回替换提交，精确增加一份撤回证明及一条T05。成功后旧view/chunk失效、队列取消；原六字段重放、错误撤回身份拒绝；下一实际来源版本UNKNOWN按原UUID核对与重放，真实claim/readSource和Worker metadata/任务配置重算T06 hash一致。跨文档复用旧撤回UUID按既有WITHDRAWAL_REQUIRED拒绝，旧发布继续可见，三代资产保留。
+
+发布为明确SQL合成封存配合真实原生revoke，provider/model调用为0，非真实后端发布质量结论。52迁移只应用临时无卷库，无新迁移、HTTP入口、业务库写入或原协议/约束变更；所有成功及失败夹具容器和凭据均清理。定向126通过、1个实库默认跳过，三模式独立单元54/54；完整文档回归1447通过、73个环境门禁跳过、0失败；TypeScript、定向ESLint及后端/安全复审通过。真实源ACL、完整provider/Worker发布与持久同步checkpoint仍需后续闭环，不把本地合成工程验收当作人工金标质量通过。
+
+## 23. 2026-12-01 三来源首次接收到默认Worker与正式队列
+
+新增[默认Worker隔离验收](../runbooks/connector-worker-handoff.md)，直接运行`runIngestionOnce`，不替换prepare/enqueue、授权或配置解析。S3/WebDAV/Confluence首次接收的真实T05任务经原件回读、当前T06、生产embedding适配器、immutable asset及同事务prepared/原生队列交接；独立回环HTTP协议夹具提供固定向量及不可变模型身份，无真实模型运算。共享SQL夹具只新增显式embeddingSettings供初次激活配置使用，原缺省配方不变。
+
+隔离PG 1/1、0跳过，报告`.codex-tmp/t08-provider-dispatch-drill-c07caae0b8a1d8d7.json`，profile=connector-worker-pg/v1。9个任务prepared、9份队列资产由测试侧owner作为发布方claim核对原件/identity digest、768D向量、模型revision、chunk知识库身份、完整准入快照与actor；实际Worker为受限LOGIN，私表及publisher claim权限拒绝。验证过期preview hash在embedding前拒绝、模型digest/维度失败、embedding期间撤权与配置漂移拒绝、原生enqueue后故障整体回滚及到期恢复、handoff COMMIT确认丢失后按原UUID核对且不重新准备，以及idle不产生来源或embedding HTTP调用（仍执行PG claim查询）。源文档合成GET为7/6/6次，回环HTTP tags/version各60次、embed19次，unexpected=0。
+
+新文档均无active publication且不可检索，未运行Milvus/ES staging、seal/publish或模型质量评测。52迁移只用于临时无卷库，成功/失败容器和凭据已清理，无业务库写入或生产Worker/embedding/队列协议修改。原三模式绑定PG兼容复验也1/1通过，报告`.codex-tmp/t08-provider-dispatch-drill-e42cc6d46e68c689.json`。定向128通过、2个显式实库默认跳过，回环HTTP单元2/2；完整文档回归1449通过、74个环境门禁跳过、0失败；TypeScript、定向ESLint及后端/安全复审通过。完整provider发布、来源ACL和持久同步checkpoint仍待后续；固定向量不代替人工金标或Recall/MRR质量门禁。
+
+## 24. 2026-12-01 普通版本替换后的默认Worker与运行中围栏
+
+扩展[默认Worker隔离验收](../runbooks/connector-worker-handoff.md)：三来源旧任务真实claim后，条件读取新版本并CAS替换；旧lease不能heartbeat/handoff，新版本由默认prepare/enqueue完成真实队列交接和发布方资产claim核对。对默认Worker已完成prepared的任务，普通替换仍明确WITHDRAWAL_REQUIRED，未创建新任务或新增队列。
+
+另在旧任务实际embedding HTTP期间执行来源CAS替换，旧Worker必须返回lease-lost且无旧队列记录；新任务随后默认准备，只新增一份队列资产。回环回调仅安排时序，未替代Worker准备、交接、授权或配置。新观察/ETag/页版本/ADF及摘要均真实更新，逻辑来源不变。
+
+真实PG 1/1、0跳过，报告`.codex-tmp/t08-provider-dispatch-drill-f5a986f59e059268.json`，15个prepared及15份claimed资产；所选源GET12/11/11次、回环tags/version各87次、embed28次，unexpected=0。容器及凭据清理完成。定向回归128通过、2个显式实库默认跳过，定向ESLint通过；本轮仅修改测试和文档，不重复宣称上一阶段全量/类型检查为本轮重跑结果。无生产Worker或协议改动、业务库写入及新文档provider发布，固定向量不构成人工金标质量验收；正式撤回后的默认Worker联调、真实源ACL与持久checkpoint仍待后续。
+
+## 25. 2026-12-01 正式撤回替换后的默认Worker
+
+三来源显式WithWithdrawal后实际运行默认Worker，验证已提交撤回与后续准备交接是两个事务：新Worker原生enqueue后故障回滚时，旧发布仍保持撤回；重新准备及handoff实际COMMIT后丢失确认，按原UUID核对新prepared/队列，attempts=2且只新增一份队列资产，不重复撤回或恢复旧版。
+
+旧版本先由真实Worker准备，再通过明确SQL合成封存/发布夹具建立可见性。撤回前chunk原文可读，撤回后必须因具体视图变化错误拒读；两次Worker执行后旧队列继续cancelled、旧引用失效、撤回计数/证明不变，旧asset保留。新输出仅prepared/claimed，没有实际provider发布。合同见[Worker手册](../runbooks/connector-worker-handoff.md)。
+
+最终隔离PG报告`.codex-tmp/t08-provider-dispatch-drill-f05fbd2f5da50960.json`，1/1、0跳过，18个prepared及18份claimed资产；源GET13/12/12、回环tags/version各105、embed34、unexpected=0。容器/凭据已清理，定向回归128通过、2个实库默认跳过，ESLint及复审通过。本轮只修改测试/文档，未写业务库或修改生产协议；固定向量及旧SQL合成发布不代替真实模型、后端发布或人工金标质量门禁。真实源ACL与持久checkpoint仍待后续。
+
+## 26. 2026-12-01 领取后发布begin准入围栏
+
+三来源默认Worker准备并claim后，调用生产beginPublicationClaim/原生SQL，验证claim不代替开始发布时的当前授权、配置和生命周期。撤成员以42501及明确submitter错误拒绝，恢复后begin只新增一个attempt；同operation/collection重放candidate及逻辑状态快照相同，不声称无物理UPDATE。已撤回旧队列的claim以P0001/admission unavailable拒绝；实际激活新配置后，三旧配置操作均以P0001/configuration changed拒绝重放。失败前后heads/admissions快照及attempt/assets计数不变。
+
+报告`.codex-tmp/t08-provider-dispatch-drill-27861d174242bf86.json`，PG 1/1、0跳过，21个prepared/claimed资产，源GET14/13/13、回环tags/version各114、embed37、unexpected=0；临时容器/凭据已清理。定向128通过、2个实库默认跳过，ESLint及复审通过，仅测试/文档改动。owner仅作夹具侧原生发布控制调用，不冒充完整publisher角色或运行时验收；begin只建控制面意图，未创建真实后端资源、封存或发布。详见[Worker手册](../runbooks/connector-worker-handoff.md)，真实provider、来源ACL及checkpoint仍待后续，不需要也不替代人工金标。
+
+## 27. 2026-12-01 发布租约、资产暂存与直接发布拒绝
+
+三来源有效begin后，调用生产claim/renew与asset stage/readStaged核对完整资产。错误token及abandon后的旧租约均以明确attempt conflict拒绝，快照含完整attempt状态/token/expiry及heads/admissions/assets不变；有效暂存及同资产重放不增加asset。有效租约/资产齐备但无后端身份时，生命周期发布入口必须以明确ES identity unavailable拒绝；旧native publish入口也因要求生命周期专用发布而拒绝，暂存新文档未active、不可检索。
+
+报告`.codex-tmp/t08-provider-dispatch-drill-c185d3a669293f71.json`，真实PG 1/1、0跳过，累计21份prepared/claimed资产，其中三份暂存验收；源GET14/13/13、回环tags/version各114、embed37、unexpected=0。容器/凭据清理完成，定向128通过、2个实库默认跳过，ESLint及复审通过。仅测试/文档改动，无生产协议或业务库写入；只验证实际首先触达的ES身份门禁，不将其扩大为所有seal门禁独立通过。owner夹具调用不代表完整publisher运行时/角色、真实模型或provider创建/封存/发布；后续边界见[Worker手册](../runbooks/connector-worker-handoff.md)。
+
+## 28. 2026-12-01 暂存读取失效与最终发布重检
+
+三来源暂存资产的错误token及abandon后租约均不能回读；failed同operation不能通过begin复活、原租约不能续租或暂存。有效staging后撤成员，最终publish精确拒绝当前submitter；恢复成员后同attempt能再次到达缺ES身份门禁。另为三来源各建立独立有效live staging尝试，实际激活新配置后最终publish精确因configuration changed拒绝，完整快照不变，不以原先无效租约充当配置负例。
+
+报告`.codex-tmp/t08-provider-dispatch-drill-1ac4fb72dcdc3f3c.json`，PG 1/1、0跳过，累计24个prepared/claimed资产，源GET15/14/14、回环tags/version各123、embed40、unexpected=0；容器/凭据清理完成。定向128通过、2个实库默认跳过，ESLint及复审通过。本轮仅测试/文档改动，不写业务库或改生产协议，未执行真实模型或后端创建/封存/发布；完整publisher运行时、来源ACL和持久checkpoint仍待后续，见[Worker手册](../runbooks/connector-worker-handoff.md)。
+
+## 29. 2026-12-01 逐项seal门禁与生命周期SQL发布
+
+三来源新增实际Worker/claim/begin/claim/stage资产：先用owner夹具补匹配ES身份，原生publish精确拒绝缺Milvus seal；录合成Milvus seal后精确拒绝缺ES seal，失败快照不变。再录匹配ES seal，实际生命周期SQL发布成功，核回执、head/attempt、publication view原文及幂等重放。证明只针对SQL合同，未执行真实后端封存验证器或覆盖全部seal变体。
+
+未建立完整operation intent关联时，queue.result按0020合同仍false/null，不由SQL发布回执虚构运行时状态；正向SQL状态由head/attempt/view核对。此差异不是生产状态接口修复，也不代表完整publisher/journal或产品发布闭环。报告`.codex-tmp/t08-provider-dispatch-drill-5335c57ce7bc5bc9.json`，PG 1/1、0跳过，27份prepared/claimed，三份新增SQL发布；源GET16/15/15、回环tags/version各132、embed43、unexpected=0，成功/失败容器及凭据均清理。定向128通过、2个实库默认跳过，ESLint及复审通过，仅测试/文档改动，无业务库写入或真实模型/provider资源操作。边界见[Worker手册](../runbooks/connector-worker-handoff.md)。
+
+## 30. 2026-12-01 Operation intent与队列状态关联
+
+三来源按生产顺序在begin前通过PostgresPublicationIntentStore预留原operation及完整身份，不直接写intent表。Worker角色prepare拒绝；owner真实提交后确认丢失，原ID read/list核对、同输入重放保持快照；同operation换collection与跨corpus读取以明确身份错误拒绝。Intent-only不冒充发布，not_observed不当作可回收终态；原生queue/intent状态从queued到staging、合成SQL发布后published/active，generation/headRevision与回执相符，发布/intent重放保持状态。无intent对照仍null，不修改原生产状态合同。
+
+报告`.codex-tmp/t08-provider-dispatch-drill-6ef710cf9c809547.json`，PG 1/1、0跳过，27份prepared/claimed资产，源GET16/15/15、回环tags/version各132、embed43、unexpected=0，容器/凭据清理完成。定向128通过、2个实库默认跳过，ESLint及复审通过，仅测试/文档改动。此阶段只贯通原生intent/队列结果SQL，非完整trusted publisher服务、真实backend/grant生命周期或HTTP/UI发布轮询；来源ACL和checkpoint仍待后续，见[Worker手册](../runbooks/connector-worker-handoff.md)。
+
+## 31. 2026-12-01 Intent关联发布后的正式撤回状态
+
+三来源合成SQL发布及intent/queue active后，正式撤回验证错误revision冲突不改变快照；真实withdraw提交后丢确认以原UUID readRequest核对。queue变cancelled/inactive，intent保持历史published但headRevoked=true/inactive，修订与撤回回执一致。旧view的chunk/source精确拒读，新view排除旧版本；原命令和intent重放不激活，旧operation begin/publish明确拒绝，旧asset保留。
+
+报告`.codex-tmp/t08-provider-dispatch-drill-09d413aebab37c49.json`，PG 1/1、0跳过，27份prepared/claimed资产；源GET16/15/15、回环tags/version各132、embed43、unexpected=0，容器/凭据清理完成。定向128通过、2个实库默认跳过，ESLint及复审通过，仅测试/文档改动。历史published不等于当前active，未重写生产状态或写入业务库；owner/SQL合成seal不代替真实backend、物理清理或HTTP/UI验收，详见[Worker手册](../runbooks/connector-worker-handoff.md)。
+
+## 32. 2026-12-01 撤回后的显式重新启用准入
+
+三来源通过真实PostgresPublicationReenableStore/受限client检查当前授权、配置/模型策略和保留准备，未注入验证替代函数。复用旧撤回UUID或旧修订冲突且不改变快照；实际事务提交后丢确认，以原reenable UUID核对sourceGeneration、acceptedRevision及enabled=false，重放不重复接收。新队列admission.kind=reenable，完整asset匹配原Worker保留结果，新intent/begin分配新generation/collection，新代seal为0，不能复用旧证明；接受、begin及暂存后仍不可检索，publish因缺新ES身份拒绝。旧撤回命令/reenable重放不取消新claimed队列，新attempt也接受最终配置漂移拒绝验证。
+
+报告`.codex-tmp/t08-provider-dispatch-drill-17d6092acccf1f65.json`，PG 1/1、0跳过，27份T05 prepared/claimed另加3份reenable claim；源GET16/15/15、回环tags/version各132、embed43、unexpected=0，容器/凭据已清理。定向128通过、2个实库默认跳过，ESLint及复审通过，仅测试/文档改动，无业务库写入。此阶段未最终发布重新启用版本、未运行真实backend、完整publisher服务或HTTP/UI/来源ACL/checkpoint，边界见[Worker手册](../runbooks/connector-worker-handoff.md)。
+
+## 33. 2026-12-01 重新启用新代际的最终SQL发布
+
+三来源reenable新generation补独立合成ES identity及双seal，原生发布COMMIT后丢确认，以原operation的state/request/queue/intent核对published/active、enabled=true及新generation。缺证明失败时enabled保持false，验证试设retrieval_enabled也随事务回滚。受理回执enabled=false不等于实时currentlyEnabled；新view原文匹配保留资产，旧view仍失效，旧withdraw/reenable受理重放不撤新发布、旧publish不可覆盖新代，发布重放修订/快照稳定。
+
+报告`.codex-tmp/t08-provider-dispatch-drill-6b008b7ee510183e.json`，PG 1/1、0跳过，27份T05 prepared/claimed+3份reenable claim；源GET16/15/15、回环tags/version各132、embed43、unexpected=0，容器/凭据已清理。定向128通过、2个实库默认跳过，ESLint及复审通过，仅测试/文档改动。此处是合成SQL证明下的发布和状态合同，无真实backend、完整publisher/HTTP/UI、业务库写入、物理清理或checkpoint推进，见[Worker手册](../runbooks/connector-worker-handoff.md)。
+
+## 34. 2026-12-01 全新隔离环境的真实后端安全基线
+
+从SQL合同推进到[真实后端安全基线](../runbooks/publication-sandbox-baseline.md)：使用随机全新Compose项目、本地精确版本镜像与回环端口，禁止拉取镜像或接受旧sandbox ID。实际检查PG角色隔离、ES TLS/匿名401/三身份权限、Milvus身份清单及角色权限、匿名认证拒绝和reader真实创建集合拒绝。修复新建环境读取未生成state的循环依赖、分配失败私有目录清理、同步子命令限时和可终止bootstrap子进程；Milvus匿名探针不再把超时或网络失败算作认证拒绝。
+
+报告`.codex-tmp/publisher-baseline-ab238f77eb2c1207.json`，实际演练约39.2秒，6通过、0跳过；随后新增CLI回归后的默认测试7通过、1个实库演练显式跳过。容器、卷、网络及凭据全部清理，未写业务库。此阶段验证真实身份安全基线，未执行当前全量schema迁移、文档代际写入/封存或最终发布；ES通过权限API核查，Neo4j/MinIO/etcd仅启动未做权限验收，不替代完整publisher、人工金标或生产授权。
+
+## 35. 2026-12-01 当前全量迁移与真实发布服务预检
+
+在全新隔离环境应用当前54项迁移至0054，逐项核对版本/名称/checksum，重放全部跳过。原授权模块配置app/publisher实际登录角色，直接控制表读取与app claim均拒绝；真实增加publisher SELECT权限后生产能力检查拒绝，撤销后恢复通过。先持久化operation ID，再经原runPublicationOnce构造实际TrustedPublicationService；完成PG能力、ES/Milvus严格预检及Neo4j Community身份检查后，仅因空队列返回原operation的PUBLICATION_CLAIM_UNKNOWN。核对无claim、零发布控制行及owner锁释放，不把未知当作发布成功。
+
+报告`.codex-tmp/publisher-preflight-b2bb2a5ba0342950.json`，实测约31.7秒，真实模式10通过/1个原基线跳过；默认9通过/2个真实演练跳过，原迁移/消费者单元26通过，定向ESLint与复审通过。初次TSX模块加载失败已改为仓库原生TS钩子并新增加载回归；失败和成功两套环境均清理，未改已有迁移、业务库或生产发布协议。边界见[预检手册](../runbooks/publication-sandbox-preflight.md)：尚未写入或封存真实文档代际，后续接入当前受理/默认Worker及固定向量集成验证，不替代人工金标。
+
+## 36. 2026-12-01 默认Worker到真实三后端封存发布
+
+新建随机隔离环境并应用54项迁移至0054，实际app角色保存激活KB，原receiveIngestionUpload与默认runIngestionOnce完成小文本准备/入队，prepared阶段仍不可见。单次持久operation经原runPublicationOnce/TrustedPublicationService，真实ES/Milvus/Neo4j写入、回读验证并封存，queue/intent同代际published/active，原文身份字节与分块匹配；独立ES reader读取及writer封存后写入得到block403，Milvus强一致查询文本与768D固定向量匹配。临时用户/角色退休，journal末条保持unknown，不冒充RPC排空。Publisher未重新embedding，owner锁释放。
+
+报告`.codex-tmp/publisher-document-d87e393258f94d08.json`，实测约44.2秒，1文档/1分块/1次固定向量embedding；真实模式11通过/2个独立模式跳过，默认10通过/3个真实模式跳过，定向ESLint与复审通过。修复验收结果受stdout模型日志污染：采用本次私有目录wx结果文件，父进程仅在子进程exit0后读取；日志/伪JSON/缺失文件/覆盖回归通过。容器、卷、网络及凭据已清理，未写业务库、未改生产发布协议或人工构造SQL seal；固定向量不代替真实模型或金标。详见[文档发布验收](../runbooks/publication-sandbox-document.md)，后续推进真实撤回/重新启用及HTTP/UI，来源ACL/checkpoint/质量门禁仍待后续。
+
+## 37. 2026-12-01 真实撤回与新代际重新启用
+
+全新环境完成原受理/默认Worker/第一代真实三后端发布后，实际app adapter撤回：错误修订冲突，正确撤回使queue/intent失活、旧视图原文及分块拒读，旧ES索引和Milvus集合仍存在。重新启用经原adapter检查撤回UUID复用、旧修订与成员撤销负例，受理enabled=false且仍不可见；保留准备由新operation真实发布第二代，Milvus/ES物理身份及各自manifest、Neo4j graph版本/manifest均独立。实时enabled=true与历史受理enabled=false区分，旧视图不复活，旧withdraw/reenable命令重放保持控制快照、新视图及原文有效。
+
+报告`.codex-tmp/publisher-lifecycle-2bf97ae9c450d252.json`，54迁移至0054，约53.2秒，1文档/1分块/2代际/1次固定向量embedding；真实模式12通过/3个独立模式跳过，默认11通过/4个真实模式跳过，代际合同及生产lifecycle/reenable回归20通过，定向ESLint与复审通过。共2 attempt/资产、4 provider seal、2 graph seal，无prepare/enqueue/provider覆盖或合成SQL证明；临时身份退休但journal保留unknown。容器、卷、网络及凭据已清理，未写业务库或修改生产协议。边界见[生命周期手册](../runbooks/publication-sandbox-lifecycle.md)：尚未验收HTTP/UI授权与引用、物理回收或真实后端故障恢复，不替代金标/模型质量，后续推进HTTP/UI发布状态与引用失效。
+
+## 38. 2026-12-03 引用预览与生命周期 HTTP 合同回归
+
+在真实三后端生命周期之后，复验 HTTP 层的当前授权和失效语义：引用预览 GET 会重新鉴权并只返回不透明 partition；POST 只接受 locator，actor/tenant/corpus 不匹配在读取 source 前拒绝；撤回/重新启用路由在鉴权前不读取 body，viewer/错误 scope 返回拒绝，错误和大请求不泄露原文、DSN 或凭据。引用运行时覆盖撤回后 source/chunk 拒读、PDF source map/坐标回投影、渲染后再次撤回、取消不迟到读源，以及 Neo4j 只读证据。
+
+定向 HTTP/引用集合 **45/45** 通过；`pnpm test:publication-lifecycle` 修复 Node 25 + tsx 对 route 测试虚拟 `data:text/javascript` 模块的加载边界后 **48 通过、4 个环境跳过、0 失败**。修复只作用于测试 loader，生产生命周期 route 未改。该结果证明 HTTP/存储合同，不等于真实浏览器页面、生产网关或人工金标质量验收；T10d2 的实际页面与 T11 的真实模型质量仍待后续。
+
+## 39. 2026-12-03 生命周期 UI 浏览器旅程
+
+使用现有 Chrome headless loopback 夹具完成文档工作区生命周期旅程：inactive 目录和明确撤回、重新启用 pending、CAS409、丢 ACK/unknown 对账、只读清理证明、双账号/双知识库隔离、CSRF/viewer 拒绝，以及390px无横向溢出均通过。报告`.codex-tmp/t10b3-browser-next/report.json`为passed，9项checks、browserClosed=true、fixtureStopped=true，桌面和移动截图保留在同一临时目录。
+
+该证据是浏览器组件与合成 HTTP 存储夹具验收；没有把 fixtureOnly 结果当作真实后端、真实模型、人工金标或生产激活。真实三后端第二代发布/撤回/重新启用已由§37完成；T10d2真实生产页面、正式网关、Recall/MRR、Docling/OCR和质量/容量门禁仍待具备授权环境后执行。详细步骤见[HTTP与浏览器生命周期手册](../runbooks/http-ui-lifecycle-acceptance.md)。
+
+## 40. 2026-12-03 资源引用、GC fence 与物理清理前置
+
+全新无卷 PostgreSQL 演练应用54项迁移，实际 app 最小权限和资源引用函数验证通过。撤回后 reader/backup/publisher pin、共享 root、foreign root、retention、unknown writer/provenance、GC fence 和读已提交竞争均按协议阻止清理；迟到 pin/activation/managed writer 拒绝，proof 永不授予物理删除权限，originalsRetained保持true。报告`.codex-tmp/t07-resource-drill-7fea6fdfb03ee057.json`，20项verified、containerRemoved/credentialsDestroyed均true；失败的首轮 TS loader 问题已补 integration 测试原生 resolver 后通过，单元12/12和lint通过。
+
+这一步只验证PostgreSQL引用与清理前置，未执行真实provider物理删除、writer drain或G3 consumer，也不将GC fence当作物理回收完成。详细边界见[资源引用手册](../runbooks/publication-resource-references.md)。
+
+## 41. 2026-12-03 G3 物理清理门禁固化
+
+根据资源引用演练结果补齐[G3物理清理门禁](../deployment/publication-resource-cleanup-g3.md)：撤回 revision、保留期、备份/reader/publisher pin、unknown writer、backend identity、writer drain 和同代际 manifest 必须全部通过后，才可单独授权 provider 删除。当前 consumer 仍未实现，系统默认停留在 retained/GC fenced；reconcile 只读，不由 proof 或环境变量授予物理删除权限。该文档把授权、删除顺序、未知 RPC 永久保留 identity、provider 回读与原件/PDF/图谱二次检查固化为后续实施清单。
+
+## 42. 2026-12-08 P2 全局摘要对照、连接器 Checkpoint/ACL 门禁与 G3 Consumer 框架
+
+补齐本对比文档剩余三项本地工程交付，均保持严格 fail-closed 边界与零生产改动：
+
+1. **RAPTOR 与 Neo4j U4 全局摘要对照**：新增 `src/lib/rag/retrieval/raptor-summary-tree.ts`、`src/lib/rag/eval/global-summary-comparison.ts` 与 `scripts/run-raptor-vs-community-experiment.mjs`。支持有界层级聚类摘要、最严格子级 trust 继承、已撤回/过期文档版本强制剔除以及实测/部分/不可用用量分开计量。合成对照测试通过（零陈旧泄漏），明确标记 `humanGoldVerified=false`。
+2. **连接器持久同步 Checkpoint 与源端 ACL 门禁**：新增迁移 `db/postgres/migrations/0055_connector_sync_checkpoints_and_acl.sql`（`connector_source_acl_mappings`、`connector_sync_checkpoints`、`connector_sync_checkpoint_history`，全部 `revoke all from public`），以及 `src/lib/documents/connector-sync-coordinator.ts`、`src/lib/documents/postgres-connector-sync-store.ts`。强制要求显式 `verified` ACL 映射与摘要核验后方可执行同步派发；单批出现失败或 unknown 绝不推进 checkpoint；`no_longer_visible` 仅记账不自动删除。
+3. **G3 物理清理 Consumer 框架**：新增 `src/lib/documents/publication-g3-cleanup-consumer.ts`，默认只读 dry-run（`executePhysicalDelete=false`）；执行删除须持有与 scope/文档/generation/manifest/资源清单/变更单/备份引用/过期时间绑定的 `G3PhysicalDeletionPermit` 摘要；单次 provider 删除禁止重试，unknown 永久保留 identity 并入 reconcile 队列，完成后重读 PG proof 并二次校验保留期/backup pin/图谱删除证明。生产仍保持只读未授权，待独立 G3 变更审批。

@@ -502,12 +502,17 @@ function statsFromRows(rows: TraceRow[]): JsonValue {
     if (!trace.ended_at) return sum;
     return sum + (new Date(trace.ended_at).getTime() - new Date(trace.started_at).getTime());
   }, 0);
+  const totalTokens = rows.reduce((sum, trace) => {
+    const metadata = toRecord(trace.metadata);
+    const candidate = Number(metadata.totalTokens ?? metadata.total_tokens ?? 0);
+    return sum + (Number.isFinite(candidate) && candidate > 0 ? candidate : 0);
+  }, 0);
   return {
     totalTraces: rows.length,
     successRate: rows.length > 0 ? success / rows.length : 0,
     avgDuration: completed.length > 0 ? totalDuration / completed.length : 0,
-    totalTokens: 0,
-    avgTokensPerTrace: 0,
+    totalTokens,
+    avgTokensPerTrace: rows.length > 0 ? Math.round(totalTokens / rows.length) : 0,
   };
 }
 

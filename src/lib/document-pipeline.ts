@@ -15,7 +15,7 @@
  * 已更新为使用统一模型配置系统 (model-config.ts)
  */
 
-import { RecursiveCharacterTextSplitter } from '@langchain/textsplitters';
+import { PublicationTextSplitter, splitSeparatorFreeText } from './documents/separator-free-chunking';
 import { createHash } from 'node:crypto';
 import {
   createMilvusHybridRuntimeManifest,
@@ -37,7 +37,10 @@ import {
   LANGCHAIN_CONTEXTUALIZER_V2_PROMPT_VERSION,
   createLangChainContextualizerV2,
 } from './rag/retrieval/langchain-contextualizer-v2';
-import { parsePdfBuffer, type PdfParseOutput } from './pdf-parser';
+import { parsePdfBuffer, resolvePdfParserProvider, resolveLiteParseOcrEnabled, type PdfParseOutput } from './pdf-parser';
+import { DocumentPreparationError, type DocumentOcrState } from './documents/document-preparation-error';
+import { markdownSourceBlocks, validateBuiltinSourceBlocks } from './documents/builtin-provenance';
+import type { DocumentBlock } from './documents/layout-parser';
 import { createCanonicalPdfDocumentText } from './rag/multimodal/pdf-asset-manifest';
 import { safeFetchExternalUrl } from './security/safe-external-url';
 import {
@@ -103,6 +106,9 @@ export interface LoadedDocument {
   pdfAssetSource?: Uint8Array;
   /** Internal-only page-wise parse output; never copied into metadata/API responses. */
   pdfParsed?: PdfParseOutput;
+  /** Internal-only source structure; it is never spread into public metadata. */
+  sourceBlocks?: readonly DocumentBlock[];
+  ocrState?: DocumentOcrState;
 }
 
 // 文档块
@@ -302,8 +308,13 @@ export async function loadPdfFile(buffer: Buffer, filename: string): Promise<Loa
   console.log(`[Pipeline PDF] 开始加载: ${filename}, 大小: ${buffer.length} bytes`);
   
   try {
+    const requestedOcr = resolveLiteParseOcrEnabled(process.env.PDF_PARSE_OCR_ENABLED ?? 'false');
+    if (requestedOcr && resolvePdfParserProvider(process.env.PDF_PARSE_PROVIDER ?? 'pdf-parse') === 'pdf-parse') {
+      throw new DocumentPreparationError('DOCUMENT_OCR_UNSUPPORTED');
+    }
     const pdf = await parsePdfBuffer(buffer, filename, { includeMetadata: true });
     const canonicalText = createCanonicalPdfDocumentText(pdf);
+    if (!canonicalText.trim()) throw new DocumentPreparationError('DOCUMENT_OCR_REQUIRED');
     console.log(`[Pipeline PDF] 文本提取成功, 长度: ${canonicalText.length}, 页数: ${pdf.pages}, 方法: ${pdf.parseMethod}`);
     
     return {
@@ -319,8 +330,10 @@ export async function loadPdfFile(buffer: Buffer, filename: string): Promise<Loa
       },
       pdfAssetSource: new Uint8Array(buffer),
       pdfParsed: pdf,
+      ocrState: requestedOcr ? 'requested' : 'not-needed',
     };
   } catch (error) {
+    if (error instanceof DocumentPreparationError) throw error;
     console.error(`[Pipeline PDF] 解析失败:`, error);
     throw new Error(`PDF 解析失败: ${error instanceof Error ? error.message : String(error)}`);
   }
@@ -335,9 +348,18 @@ export async function loadDocxFile(buffer: Buffer, filename: string): Promise<Lo
     // 动态导入 mammoth
     const mammoth = await import('mammoth');
     const result = await mammoth.extractRawText({ buffer });
+    const content = result.value.trim();
+    if (content.length > 2_000_000) throw new DocumentPreparationError('DOCUMENT_BUDGET_EXCEEDED');
+    const html = await mammoth.convertToHtml({ buffer }, {
+      // Source structure needs text only; do not decode inline images or fetch relationships.
+      convertImage: mammoth.images.imgElement(async () => ({ src: '' })),
+    });
+    if (html.value.length > 8 * 1024 * 1024) throw new DocumentPreparationError('DOCUMENT_BUDGET_EXCEEDED');
+    const sourceBlocks = await deriveDocxSourceBlocks(content, html.value);
     
     return {
-      content: result.value.trim(),
+      content,
+      sourceBlocks,
       metadata: {
         source: filename,
         type: 'docx',
@@ -346,8 +368,56 @@ export async function loadDocxFile(buffer: Buffer, filename: string): Promise<Lo
       }
     };
   } catch (error) {
+    if (error instanceof DocumentPreparationError) throw error;
     throw new Error('DOCX parsing failed.', { cause: error });
   }
+}
+
+async function deriveDocxSourceBlocks(content: string, html: string): Promise<readonly DocumentBlock[]> {
+  if (!content.trim()) throw new DocumentPreparationError('DOCUMENT_SOURCE_INVALID');
+  const cheerio = await import('cheerio');
+  const $ = cheerio.load(html), blocks: DocumentBlock[] = [], headings: string[] = [];
+  let cursor = 0, aligned = true;
+  const locate = (value: string): { start: number; end: number } | undefined => {
+    if (!value.trim()) return undefined;
+    const start = content.indexOf(value, cursor);
+    if (start < 0) { aligned = false; return undefined; }
+    cursor = start + value.length; return { start, end: cursor };
+  };
+  $('h1,h2,h3,h4,h5,h6,p,li,table').each((_index, element) => {
+    if (!aligned) return;
+    const node = $(element);
+    if (node.parents('table,li').length) return;
+    if (!('tagName' in element)) return;
+    if (element.tagName === 'table') {
+      let header: string | undefined;
+      node.find('tr').each((_row, row) => {
+        const cells: { start: number; end: number }[] = [];
+        $(row).children('th,td').each((_cell, cell) => { const located = locate($(cell).text()); if (located) cells.push(located); });
+        if (!aligned || !cells.length) return;
+        const start = cells[0].start, end = cells[cells.length - 1].end, text = content.slice(start, end);
+        const isHeader = $(row).parents('thead').length > 0 || $(row).children('th').length > 0;
+        if (isHeader) header = text;
+        blocks.push({ blockType: 'table', text, headingPath: [...headings], sourceStartOffset: start, sourceEndOffset: end,
+          ...(!isHeader && header ? { tableHeader: header } : {}) });
+      });
+    } else {
+      const value = node.text(), located = locate(value);
+      if (!located) return;
+      const title = /^h([1-6])$/.exec(element.tagName);
+      if (title) { headings.length = Math.min(headings.length, Number(title[1]) - 1); headings.push(value); }
+      blocks.push({ blockType: title ? 'title' : element.tagName === 'li' ? 'list' : 'text', text: value,
+        headingPath: [...headings], sourceStartOffset: located.start, sourceEndOffset: located.end });
+    }
+    if (blocks.length > 20_000) throw new DocumentPreparationError('DOCUMENT_BUDGET_EXCEEDED');
+  });
+  // Complex Word structures can differ between Mammoth's raw and HTML views.
+  // Preserve all canonical text instead of inventing structure when alignment is unproved.
+  if (aligned) {
+    try { validateBuiltinSourceBlocks(content, blocks); return blocks; }
+    catch (error) { if (!(error instanceof DocumentPreparationError)) throw error; }
+  }
+  return [{ blockType: 'text', text: content, headingPath: [], sourceStartOffset: 0, sourceEndOffset: content.length }];
 }
 
 /**
@@ -358,28 +428,48 @@ export async function loadExcelFile(buffer: Buffer, filename: string): Promise<L
     if (/\.(?:xlsx|xlsm|xltx)$/i.test(filename)) {
       assertSafeZipArchive(buffer);
     }
-    const workbook = XLSX.read(buffer, { type: 'buffer', sheetRows: 10_000 });
+    // One look-ahead row detects CSV truncation as well as XLSX's !fullref.
+    const workbook = XLSX.read(buffer, { type: 'buffer', sheetRows: 10_001 });
     const sheets: string[] = workbook.SheetNames;
     if (sheets.length > 50) {
-      throw new Error('Spreadsheet contains too many sheets.');
+      throw new DocumentPreparationError('DOCUMENT_BUDGET_EXCEEDED');
     }
     
     // 将所有工作表内容合并
     const contents: string[] = [];
+    const sourceBlocks: DocumentBlock[] = [];
+    let sourceLength = 0;
+    const append = (part: string, block?: Omit<DocumentBlock, 'text' | 'sourceStartOffset' | 'sourceEndOffset'>) => {
+      if (contents.length) sourceLength++;
+      if (block) {
+        if (sourceBlocks.length >= 20_000) throw new DocumentPreparationError('DOCUMENT_BUDGET_EXCEEDED');
+        sourceBlocks.push({ ...block, text: part, sourceStartOffset: sourceLength, sourceEndOffset: sourceLength + part.length });
+      }
+      contents.push(part); sourceLength += part.length;
+      if (sourceLength > 2_000_000) throw new DocumentPreparationError('DOCUMENT_BUDGET_EXCEEDED');
+    };
     let totalCells = 0;
     let totalCharacters = 0;
     
     for (const sheetName of sheets) {
       const worksheet = workbook.Sheets[sheetName];
+      const rangeText = worksheet['!fullref'] ?? worksheet['!ref'];
+      if (rangeText) {
+        const range = XLSX.utils.decode_range(rangeText);
+        const rows = range.e.r - range.s.r + 1, columns = range.e.c - range.s.c + 1;
+        if (range.e.r >= 10_000 || rows * columns > 250_000 - totalCells) throw new DocumentPreparationError('DOCUMENT_BUDGET_EXCEEDED');
+      }
       
       // 转换为 JSON 格式
       const jsonData = XLSX.utils.sheet_to_json(worksheet, { header: 1 }) as unknown[][];
       
       if (jsonData.length > 0) {
-        contents.push(`## 工作表: ${sheetName}\n`);
+        append(`## 工作表: ${sheetName}\n`, { blockType: 'title', headingPath: [sheetName] });
         
         // 获取表头
         const headers = jsonData[0] as string[];
+        if (!headers.length && jsonData.some(row => row.some(value => value !== null && value !== undefined && value !== ''))) throw new DocumentPreparationError('DOCUMENT_SOURCE_INVALID');
+        const tableHeader = `| ${headers.join(' | ')} |`;
         
         // 构建表格内容
         for (let i = 0; i < jsonData.length; i++) {
@@ -387,32 +477,34 @@ export async function loadExcelFile(buffer: Buffer, filename: string): Promise<L
           if (row.length === 0) continue;
           totalCells += row.length;
           if (totalCells > 250_000) {
-            throw new Error('Spreadsheet contains too many cells.');
+            throw new DocumentPreparationError('DOCUMENT_BUDGET_EXCEEDED');
           }
+          if (row.slice(headers.length).some(value => value !== null && value !== undefined && value !== '')) throw new DocumentPreparationError('DOCUMENT_SOURCE_INVALID');
           
           if (i === 0) {
             // 表头行
-            contents.push(`| ${row.join(' | ')} |`);
-            contents.push(`| ${row.map(() => '---').join(' | ')} |`);
+            append(`| ${row.join(' | ')} |`, { blockType: 'table', headingPath: [sheetName] });
+            append(`| ${row.map(() => '---').join(' | ')} |`, { blockType: 'table', headingPath: [sheetName] });
           } else {
             // 数据行 - 确保每个单元格都有值
             const cells = headers.map((_, idx) => {
               const cell = row[idx];
               return cell !== undefined && cell !== null ? String(cell) : '';
             });
-            contents.push(`| ${cells.join(' | ')} |`);
+            append(`| ${cells.join(' | ')} |`, { blockType: 'table', headingPath: [sheetName], tableHeader });
           }
           totalCharacters += contents[contents.length - 1]?.length ?? 0;
           if (totalCharacters > 2_000_000) {
-            throw new Error('Spreadsheet extracted text is too large.');
+            throw new DocumentPreparationError('DOCUMENT_BUDGET_EXCEEDED');
           }
         }
-        contents.push('\n');
+        append('\n');
       }
     }
     
     return {
       content: contents.join('\n'),
+      sourceBlocks,
       metadata: {
         source: filename,
         type: 'xlsx',
@@ -422,6 +514,7 @@ export async function loadExcelFile(buffer: Buffer, filename: string): Promise<L
       }
     };
   } catch (error) {
+    if (error instanceof DocumentPreparationError) throw error;
     throw new Error(`Excel 解析失败: ${error instanceof Error ? error.message : String(error)}`);
   }
 }
@@ -459,11 +552,13 @@ export async function loadMarkdownFile(buffer: Buffer, filename: string): Promis
     const content = buffer.toString('utf-8');
     
     // 提取标题（如果有）
-    const titleMatch = content.match(/^#\s+(.+)$/m);
-    const title = titleMatch ? titleMatch[1] : filename;
+    const canonical = content.trim(), sourceBlocks = markdownSourceBlocks(canonical);
+    const titleBlock = sourceBlocks.find(block => block.blockType === 'title' && block.headingPath.length);
+    const title = titleBlock ? titleBlock.headingPath[titleBlock.headingPath.length - 1] : filename;
     
     return {
-      content: content.trim(),
+      content: canonical,
+      sourceBlocks,
       metadata: {
         source: filename,
         type: 'markdown',
@@ -801,13 +896,15 @@ export async function splitDocument(
     throw new Error('Document chunk budget is outside the safe processing bounds.');
   }
   
-  const splitter = new RecursiveCharacterTextSplitter({
+  const separators = ['\n\n', '\n', '。', '！', '？', '.', '!', '?', '；', ';', ' ', ''];
+  const splitter = new PublicationTextSplitter({
     chunkSize,
     chunkOverlap,
-    separators: ['\n\n', '\n', '。', '！', '？', '.', '!', '?', '；', ';', ' ', ''],
+    separators,
   });
   
-  const chunks = await splitter.splitText(document.content);
+  const chunks = splitSeparatorFreeText(document.content, {chunkSize,chunkOverlap,separators})
+    ?? await splitter.splitText(document.content);
   if (chunks.length > maxChunks) {
     throw new Error(
       `Document expands to ${chunks.length} chunks, exceeding the limit of ${maxChunks}.`
@@ -1368,6 +1465,9 @@ export async function applyContextualRetrievalV2ToChunks(input: {
     contextualizer: input.contextualizer,
     signal: input.signal,
     failureMode: 'fallback',
+    ...(input.mode === 'shadow' && !process.env.CONTEXTUAL_RETRIEVAL_V2_TIMEOUT_MS
+      ? { contextualizerTimeoutMs: 6_000 }
+      : {}),
     maxChunks: PIPELINE_WORK_LIMITS.maxChunksPerDocument,
     maxProviderCalls: PIPELINE_WORK_LIMITS.maxChunksPerDocument,
   });

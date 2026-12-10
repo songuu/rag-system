@@ -852,7 +852,7 @@ export default function KnowledgeGraphViewer({
           <span className="text-lg font-bold text-pink-400">{graph.metadata.communityCount}</span>{t("社区")}</span>
       </div>
 
-      <div className="flex">
+      <div className="flex flex-col 2xl:flex-row">
         {/* 主内容区 */}
         <div className="min-w-0 flex-1 relative" ref={containerRef}>
           {viewMode === 'graph' ? (
@@ -982,7 +982,7 @@ export default function KnowledgeGraphViewer({
 
         {/* 详情面板 */}
         {(selectedNodeInfo || selectedLink) && (
-          <div className="w-full 2xl:w-80 border-l border-slate-700 bg-gradient-to-b from-slate-800/80 to-slate-900/80 p-4 overflow-auto h-[650px]">
+          <div className="w-full 2xl:w-80 border-t 2xl:border-t-0 2xl:border-l border-slate-700 bg-gradient-to-b from-slate-800/80 to-slate-900/80 p-4 overflow-auto max-h-[420px] 2xl:h-[650px] 2xl:max-h-none">
             {selectedNodeInfo && (
               <div className="space-y-4">
                 <div className="flex items-start justify-between">

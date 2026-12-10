@@ -21,6 +21,7 @@ dist
 uploads
 reasoning-uploads
 adaptive-rag-uploads
+.openviking-local-eval
 milvus_data
 minio_data
 etcd_data
@@ -43,3 +44,20 @@ tsconfig.tsbuildinfo
 .vscode
 .idea
 .DS_Store
+
+# local runtime and research state
+.agents
+.claude
+.codex
+.codex-tmp
+.cursor
+.mypy_cache
+.next-publication
+.ruff_cache
+artifacts
+data
+db/*
+!db/postgres/
+!db/postgres/**
+__pycache__
+
