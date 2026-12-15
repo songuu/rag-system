@@ -11,6 +11,9 @@ const modules={
   '@/lib/security/request-validation':`export class RequestValidationError extends Error{};export function resolveRuntimeEmbeddingProvider(){return 'ollama';}export function resolveRuntimeEmbeddingModel(){throw new Error('Published requests must use their pinned identity');}export function publicErrorPayload(){return {status:500,body:{error:{code:'ERROR',message:'error'}}};}`,
   '@/lib/security/unified-publication-write-guard':`export function getUnifiedPublicationWriteBlock(){return {code:'BLOCK',status:503,message:'legacy blocked'};}`,
   '@/lib/ollama-readiness':`export async function warmOllamaEmbeddingModel(){throw new Error('legacy embedding warmup must not execute');}`,
+  '@/lib/documents/retrieval-record-execution-context':`export function createAskRetrievalRecordLifecycle(){return {run:work=>work(),seal(){}};}`,
+  '@/lib/usage/budget-reservation':`export function classifyCapacityHttpError(){return null;}`,
+  '@/lib/usage/quota-store':`export class QuotaStoreError extends Error{}`,
   './runtime':`throw new Error('legacy runtime must not load');`,
   './publication-runtime':`export async function executePublishedAsk(request,prepared){globalThis.publishedEntryCalls++;return Response.json({success:true,answer:'published',question:prepared.input.question});}`,
 };

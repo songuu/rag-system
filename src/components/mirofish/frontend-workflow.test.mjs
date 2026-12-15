@@ -14,10 +14,13 @@ const source = (await build({ stdin: { contents: `export { MiroFishLocaleProvide
   export {default as Viewer} from './src/components/KnowledgeGraphViewer';
   export {default as Workbench} from './src/components/mirofish/MiroFishGraphWorkbench';
   export {toMiroFishViewerGraph} from './src/lib/mirofish/graph-view';`, resolveDir: process.cwd(), loader: 'tsx' },
-  bundle: true, platform: 'node', format: 'cjs', packages: 'external', write: false, logLevel: 'silent' })).outputFiles[0].text;
+  bundle: true, platform: 'node', format: 'cjs', packages: 'external', external: ['@/lib/security/auth-client'], write: false, logLevel: 'silent' })).outputFiles[0].text;
 const fixtureModule = { exports: {} };
 const scope = { module: fixtureModule, exports: fixtureModule.exports,
-  require: name => name === 'next/navigation' ? { useRouter: () => ({ push() {} }) } : name === 'next/link' ? ({children, ...props}) => React.createElement('a', props, children) : require(name),
+  require: name => name === 'next/navigation' ? { useRouter: () => ({ push() {} }) }
+    : name === 'next/link' ? ({children, ...props}) => React.createElement('a', props, children)
+    : name === '@/lib/security/auth-client' ? { ragAuthFetch: (...args) => globalThis.fetch(...args) }
+    : require(name),
   fetch: (...args) => globalThis.fetch(...args), queueMicrotask, AbortController, URLSearchParams, setInterval, clearInterval, setTimeout, clearTimeout,
   requestAnimationFrame: () => 1, cancelAnimationFrame() {}, ResizeObserver: class { observe() {} disconnect() {} },
 };

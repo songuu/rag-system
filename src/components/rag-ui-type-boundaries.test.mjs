@@ -908,6 +908,7 @@ function createAdaptivePage(fetch, initialState = {}) {
   const component = loadSource('src/app/adaptive-entity-rag/page.tsx', {
     react: hooks.react, 'next/link': 'a', '@/components/CognitiveParsingPanel': () => null,
     '@/lib/runtime-config-defaults': { DEFAULT_RUNTIME_MODELS: { llm: 'synthetic-default', embedding: 'synthetic-embed' } },
+    '@/lib/ollama-model-name': loadSource('src/lib/ollama-model-name.ts'),
   }, { fetch, AbortController, window: {
     setTimeout(callback, delay) { assert.equal(delay, 2000); timers.set(++nextTimer, callback); return nextTimer; },
     clearTimeout(timer) { timers.delete(timer); },

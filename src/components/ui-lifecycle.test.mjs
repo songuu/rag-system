@@ -21,6 +21,7 @@ function load(relative, overrides = {}) {
       if (name === 'react' || name === 'react/jsx-runtime') return require(name);
       if (name === 'next/link') return { __esModule: true, default: ({ children, ...props }) => React.createElement('a', props, children) };
       if (name === '@/lib/maic/slide-animation') return { buildDefaultSlideAnimations: () => [], shouldHoldFocus: () => false };
+      if (name === '@/lib/security/auth-client') return { ragAuthFetch: overrides.fetch ?? globalThis.fetch };
       throw Error('Unexpected import: ' + name);
     }, ...overrides });
   return record.exports;

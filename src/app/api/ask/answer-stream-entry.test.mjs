@@ -20,6 +20,9 @@ const modules = {
     export const publicErrorPayload = () => ({ status: 500, body: { error: { code: 'ERROR', message: 'error' } } });`,
   '@/lib/security/unified-publication-write-guard': `export const getUnifiedPublicationWriteBlock = () => null;`,
   '@/lib/ollama-readiness': `export async function warmOllamaEmbeddingModel() { throw Error('unexpected warmup'); }`,
+  '@/lib/documents/retrieval-record-execution-context': `export function createAskRetrievalRecordLifecycle() { return { run: work => work(), seal() {} }; }`,
+  '@/lib/usage/budget-reservation': `export function classifyCapacityHttpError() { return null; }`,
+  '@/lib/usage/quota-store': `export class QuotaStoreError extends Error {}`,
   './runtime': `export async function executePreparedAsk() { return globalThis.__answerStreamEntry.answer(); }`,
   './publication-runtime': `export async function executePublishedAsk() { return globalThis.__answerStreamEntry.answer(); }`,
 };

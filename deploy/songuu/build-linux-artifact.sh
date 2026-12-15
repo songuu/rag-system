@@ -37,7 +37,7 @@ curl -fsSL "https://nodejs.org/dist/${NODE_VERSION}/${NODE_ARCHIVE}" \
 tar -xJf "$BUILD_ROOT/toolchain/$NODE_ARCHIVE" -C "$BUILD_ROOT/toolchain"
 
 export PATH="$NODE_ROOT/bin:$PATH"
-npm install --global --prefix "$PNPM_ROOT" pnpm@11.1.3 --no-audit --no-fund
+npm install --global --prefix "$PNPM_ROOT" pnpm@12.3.4 --no-audit --no-fund
 export PATH="$PNPM_ROOT/bin:$PATH"
 
 mkdir -p "$SOURCE_COPY"

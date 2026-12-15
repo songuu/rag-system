@@ -60,3 +60,5 @@ nul
 .tmp-openmaic/
 .codex-tmp/
 .handoff
+__pycache__/
+*.pyc
