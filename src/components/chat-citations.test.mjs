@@ -266,6 +266,7 @@ function loadHomePage(fetchImpl, dbManager, messageProps, onSystemInfo) {
     get window() { return globalThis.window; }, get document() { return globalThis.document; },
     require(name) {
       if (name === 'react' || name === 'react/jsx-runtime') return require(name);
+      if (name === 'next/dynamic') return { default: () => () => null, __esModule: true };
       if (name === '@/lib/security/auth-client') return { ragAuthFetch: fetchImpl };
       if (name === 'next/link') return { default: props => React.createElement('a', { href: props.href }, props.children), __esModule: true };
       if (name === '@/lib/indexeddb') return { ...storage.exports, dbManager: Object.assign(storage.exports.dbManager, dbManager) };

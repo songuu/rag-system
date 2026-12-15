@@ -1,13 +1,14 @@
 import { createHash } from 'node:crypto';
 import { NextRequest, NextResponse } from 'next/server';
-import { 
-  DocumentPipeline, 
-  MilvusHybridIngestOperationalError,
-  MilvusHybridIngestReconciliationRequiredError,
-  loadDocument, 
-  splitDocument, 
-  DataSourceType 
-} from '@/lib/document-pipeline';
+import type { DataSourceType } from '@/lib/document-pipeline';
+
+type DocumentPipelineModule = typeof import('@/lib/document-pipeline');
+let cachedPipelineModule: DocumentPipelineModule | null = null;
+
+async function loadDocumentPipelineModule(): Promise<DocumentPipelineModule> {
+  cachedPipelineModule ??= await import('@/lib/document-pipeline');
+  return cachedPipelineModule;
+}
 import { getMilvusConnectionConfig } from '@/lib/milvus-config';
 import { hydrateEmbeddingIndex } from '@/lib/embedding-index-persistence';
 import {
@@ -171,6 +172,7 @@ export async function POST(request: NextRequest) {
         // 使用页面选择的模型，如果没有则使用环境变量默认值
         const modelToUse = validatePipelineEmbeddingSelection(embeddingModel);
         
+        const { DocumentPipeline } = await loadDocumentPipelineModule();
         const pipeline = new DocumentPipeline({
           chunkSize,
           chunkOverlap,
@@ -217,6 +219,7 @@ export async function POST(request: NextRequest) {
         // 使用页面选择的模型，如果没有则使用环境变量默认值
         const modelToUse = validatePipelineEmbeddingSelection(embeddingModel);
         
+        const { DocumentPipeline } = await loadDocumentPipelineModule();
         const pipeline = new DocumentPipeline({
           chunkSize,
           chunkOverlap,
@@ -261,6 +264,7 @@ export async function POST(request: NextRequest) {
         // 使用页面选择的模型，如果没有则使用环境变量默认值
         const modelToUse = validatePipelineEmbeddingSelection(embeddingModel);
         
+        const { DocumentPipeline } = await loadDocumentPipelineModule();
         const pipeline = new DocumentPipeline({
           chunkSize,
           chunkOverlap,
@@ -302,6 +306,7 @@ export async function POST(request: NextRequest) {
         const sourceName = validateSourceName(source, 'preview');
         const { chunkSize, chunkOverlap } = validateChunking({ chunkSize: rawChunkSize, chunkOverlap: rawChunkOverlap });
         
+        const { loadDocument, splitDocument } = await loadDocumentPipelineModule();
         const document = await loadDocument(text, { filename: sourceName });
         const chunks = await splitDocument(document, {
           chunkSize,
@@ -331,6 +336,7 @@ export async function POST(request: NextRequest) {
         // 使用页面选择的模型，如果没有则使用环境变量默认值
         const modelToUse = validatePipelineEmbeddingSelection(embeddingModel);
         
+        const { DocumentPipeline } = await loadDocumentPipelineModule();
         const pipeline = new DocumentPipeline({
           chunkSize,
           chunkOverlap,
@@ -489,7 +495,7 @@ function mapPipelineError(
       },
     };
   }
-  if (error instanceof MilvusHybridIngestOperationalError) {
+  if (cachedPipelineModule && error instanceof cachedPipelineModule.MilvusHybridIngestOperationalError) {
     return {
       status: error.status,
       body: {
@@ -609,6 +615,7 @@ async function handleFileUpload(request: NextRequest, requestId: string) {
       typeof embeddingModel === 'string' && embeddingModel ? embeddingModel : undefined
     );
     
+    const { DocumentPipeline } = await loadDocumentPipelineModule();
     const pipeline = new DocumentPipeline({
       chunkSize,
       chunkOverlap,
@@ -687,7 +694,7 @@ async function handleFileUpload(request: NextRequest, requestId: string) {
           filename, stage: processingStage, error: redactErrorForLog(error),
         })}`);
         if (
-          error instanceof MilvusHybridIngestReconciliationRequiredError
+          (cachedPipelineModule && error instanceof cachedPipelineModule.MilvusHybridIngestReconciliationRequiredError)
           || error instanceof ElasticsearchProjectionOutboxError
           || error instanceof PostgresIngestReconciliationRequiredError
           || error instanceof KnowledgeGraphAutoBuildEnqueueError

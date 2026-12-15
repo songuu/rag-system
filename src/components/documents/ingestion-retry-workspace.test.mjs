@@ -52,6 +52,7 @@ async function fixture(run){
         if(name.endsWith('.css'))return {__esModule:true,default:new Proxy({},{get:(_t,k)=>String(k)})};
         if(name==='lucide-react')return new Proxy({},{get:()=>()=>null});
         if(['./KnowledgeSettingsPanels','./DocumentLifecyclePanel','next/link'].includes(name))return {__esModule:true,default:()=>null};
+        if(name==='next/dynamic')return {__esModule:true,default:()=>()=>null};
         if(name==='./DocumentMetadataFields')return {DocumentMetadataFields:()=>null,MetadataSchemaStatus:()=>null};
         throw Error('Unexpected workspace dependency: '+name);
       }},{filename:'DocumentManagementWorkspace.tsx'});

@@ -1,6 +1,7 @@
 'use client';
 
 import Link from 'next/link';
+import dynamic from 'next/dynamic';
 import { ragAuthFetch } from '@/lib/security/auth-client';
 import {
   ArrowUpRight,
@@ -29,9 +30,10 @@ import {
 import styles from './KnowledgeWorkspace.module.css';
 import {useMetadataSchema} from './useMetadataSchema';
 import {DocumentMetadataFields,MetadataSchemaStatus} from './DocumentMetadataFields';
-import KnowledgeSettingsPanels from './KnowledgeSettingsPanels';
 import IngestionTasksPanel from './IngestionTasksPanel';
 import DocumentLifecyclePanel from './DocumentLifecyclePanel';
+
+const KnowledgeSettingsPanels = dynamic(() => import('./KnowledgeSettingsPanels'), { ssr: false });
 import {createLifecycleClient} from './lifecycle-client';
 import type {LifecycleDocument} from './lifecycle-state';
 import type {PublicationStorage} from './publication-storage';

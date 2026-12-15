@@ -33,6 +33,7 @@ async function renderViewer(workflowSteps, run) {
   }).outputText;
   vm.runInNewContext(source, { module: fixtureModule, exports: fixtureModule.exports, process: { env: {} }, require(name) {
     if (name === 'react' || name === 'react/jsx-runtime') return require(name);
+    if (name === 'next/dynamic') return { __esModule: true, default: loader => { const Lazy = React.lazy(loader); return props => React.createElement(React.Suspense, { fallback: null }, React.createElement(Lazy, props)); } };
     if (name.includes('workflow-step-metrics')) return metrics;
     if (name === './LangSmithReactFlowGraph') return { __esModule: true, default: props => React.createElement('div', { 'data-graph': true }, JSON.stringify(props.steps)) };
     throw Error('Unexpected import: ' + name);

@@ -39,6 +39,7 @@ const moduleStubs = new Map([
   ['@/lib/vectorization-utils', vectorizationStubUrl],
   ['@/lib/milvus-config', milvusConfigStubUrl],
   ['@/lib/embedding-config', embeddingConfigStubUrl],
+  ['@/lib/embedding-config-env', embeddingConfigStubUrl],
 ]);
 
 registerHooks({

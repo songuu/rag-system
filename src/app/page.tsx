@@ -3,6 +3,7 @@
 import { ragAuthFetch as fetch } from '@/lib/security/auth-client';
 
 import { useState, useEffect, useRef, useCallback, useMemo, type ComponentProps } from 'react';
+import dynamic from 'next/dynamic';
 import Link from 'next/link';
 import { dbManager, projectMessageCitations, projectMessageValidation, type ConversationMessage } from '@/lib/indexeddb';
 import type { ChatQueryAnalysis, ChatRetrievalDetails, ChatSearchResult, QueryToken } from '@/lib/rag/chat-types';
@@ -11,21 +12,26 @@ import { formatDocumentChunkCounts, parseDocumentChunkCounts, type DocumentChunk
 import ChatMessage from '@/components/ChatMessage';
 import ResizableChatArea from '@/components/ResizableChatArea';
 import AnswerProcessingPanel from '@/components/AnswerProcessingPanel';
-import QueryAnalysis from '@/components/QueryAnalysis';
 import QuestionSelector from '@/components/QuestionSelector';
 import ParameterControls from '@/components/ParameterControls';
-import RealtimeMonitoring from '@/components/RealtimeMonitoring';
-import RetrievalDetailsPanel from '@/components/RetrievalDetailsPanel';
 import SystemInfo from '@/components/SystemInfo';
 import Toast from '@/components/Toast';
-import IntentDistillationPanel from '@/components/IntentDistillationPanel';
-import MilvusQueryVisualizer from '@/components/MilvusQueryVisualizer';
-import AgenticWorkflowPanel from '@/components/AgenticWorkflowPanel';
-import LangSmithTraceViewer from '@/components/LangSmithTraceViewer';
-import AdaptiveEntityWorkflowPanel from '@/components/AdaptiveEntityWorkflowPanel';
-import SuggestedQuestions from '@/components/SuggestedQuestions';
-import ConversationExpansionWorkflow from '@/components/ConversationExpansionWorkflow';
 import { ModelConfigPanel } from '@/components/ModelConfigPanel';
+import type AgenticWorkflowPanelComponent from '@/components/AgenticWorkflowPanel';
+import type LangSmithTraceViewerComponent from '@/components/LangSmithTraceViewer';
+import type AdaptiveEntityWorkflowPanelComponent from '@/components/AdaptiveEntityWorkflowPanel';
+import type SuggestedQuestionsComponent from '@/components/SuggestedQuestions';
+
+const QueryAnalysis = dynamic(() => import('@/components/QueryAnalysis'), { ssr: false });
+const RealtimeMonitoring = dynamic(() => import('@/components/RealtimeMonitoring'), { ssr: false });
+const RetrievalDetailsPanel = dynamic(() => import('@/components/RetrievalDetailsPanel'), { ssr: false });
+const IntentDistillationPanel = dynamic(() => import('@/components/IntentDistillationPanel'), { ssr: false });
+const MilvusQueryVisualizer = dynamic(() => import('@/components/MilvusQueryVisualizer'), { ssr: false });
+const AgenticWorkflowPanel = dynamic(() => import('@/components/AgenticWorkflowPanel'), { ssr: false });
+const LangSmithTraceViewer = dynamic(() => import('@/components/LangSmithTraceViewer'), { ssr: false });
+const AdaptiveEntityWorkflowPanel = dynamic(() => import('@/components/AdaptiveEntityWorkflowPanel'), { ssr: false });
+const SuggestedQuestions = dynamic(() => import('@/components/SuggestedQuestions'), { ssr: false });
+const ConversationExpansionWorkflow = dynamic(() => import('@/components/ConversationExpansionWorkflow'), { ssr: false });
 import { RAG_CLIENT_REQUEST_TIMEOUT_MS } from '@/lib/rag/core/request-budgets';
 import { readAskProgressResponse } from '@/lib/rag/ask-progress-client';
 import {
@@ -54,10 +60,10 @@ interface Message extends ConversationMessage {
   retryStatus?: 'failed' | 'retrying';
 }
 
-type AgenticPanelProps = ComponentProps<typeof AgenticWorkflowPanel>;
-type AdaptivePanelProps = ComponentProps<typeof AdaptiveEntityWorkflowPanel>;
-type SuggestionsProps = ComponentProps<typeof SuggestedQuestions>;
-type TraceViewerProps = ComponentProps<typeof LangSmithTraceViewer>;
+type AgenticPanelProps = ComponentProps<typeof AgenticWorkflowPanelComponent>;
+type AdaptivePanelProps = ComponentProps<typeof AdaptiveEntityWorkflowPanelComponent>;
+type SuggestionsProps = ComponentProps<typeof SuggestedQuestionsComponent>;
+type TraceViewerProps = ComponentProps<typeof LangSmithTraceViewerComponent>;
 type ModelWarmupIdentity = Readonly<{
   provider: string | undefined; model: string; embeddingModel: string; attempt: number;
 }>;
@@ -656,12 +662,16 @@ export default function HomePage() {
     if (citationAccessStatus !== 'loading' && conversationVerifiedPartitionRef.current) void refreshDocumentCounts();
   }, [citationAccessStatus, citationPartition, refreshDocumentCounts]);
 
-  const refreshRuntimeStatus = useCallback(() => Promise.all([checkSystemHealth(), refreshDocumentCounts()]).then(async ([runtimeStatus]) => {
-    // /api/health 在 Elasticsearch 或 PostgreSQL 未就绪时也返回 503，此时 Milvus
-    // 可能完好；徽标只应反映 Milvus 自身探测结果，仅显式维护模式才跳过探测。
-    if (runtimeStatus !== 'disabled' && runtimeStatus !== 'publication') await checkMilvusStatus();
-    setRuntimeStatusLoaded(true);
-  }), [checkMilvusStatus, checkSystemHealth, refreshDocumentCounts]);
+  const refreshRuntimeStatus = useCallback(() => {
+    const healthAndMilvus = checkSystemHealth().then(async runtimeStatus => {
+      // /api/health 在 Elasticsearch 或 PostgreSQL 未就绪时也返回 503，此时 Milvus
+      // 可能完好；徽标只应反映 Milvus 自身探测结果，仅显式维护模式才跳过探测。
+      if (runtimeStatus !== 'disabled' && runtimeStatus !== 'publication') await checkMilvusStatus();
+    });
+    return Promise.all([healthAndMilvus, refreshDocumentCounts()]).then(() => {
+      setRuntimeStatusLoaded(true);
+    });
+  }, [checkMilvusStatus, checkSystemHealth, refreshDocumentCounts]);
 
   const handleRuntimeStatusRefresh = () => {
     setRuntimeStatusLoaded(false);

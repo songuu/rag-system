@@ -8,16 +8,16 @@ import { NextRequest } from 'next/server';
 import { canRagCapability, resolveRagSecurityContext } from '@/lib/security/request-context';
 import { runtimeJson, runtimeSecurityResponse } from '@/lib/security/runtime-response';
 import {
-  getEmbeddingFactory,
+  getAvailableEmbeddingModels,
   getEmbeddingConfigSummary,
-  validateEmbeddingConfig,
-  reloadEmbeddingConfig,
-  createEmbeddingModel,
   getEmbeddingDimension,
+  getEmbeddingProvider,
+  reloadEmbeddingConfig,
+  validateEmbeddingConfig,
   SILICONFLOW_MODELS,
   OLLAMA_EMBEDDING_MODELS,
   OPENAI_EMBEDDING_MODELS,
-} from '@/lib/embedding-config';
+} from '@/lib/embedding-config-env';
 
 export async function GET(request: NextRequest) {
   const { searchParams } = new URL(request.url);
@@ -43,9 +43,8 @@ export async function GET(request: NextRequest) {
 
       // 获取可用模型列表
       case 'models': {
-        const factory = getEmbeddingFactory();
-        const provider = factory.getProvider();
-        const availableModels = factory.getAvailableModels();
+        const provider = getEmbeddingProvider();
+        const availableModels = getAvailableEmbeddingModels();
         
         return runtimeJson({
           success: true,
@@ -127,6 +126,7 @@ export async function POST(request: NextRequest) {
         const startTime = Date.now();
         
         try {
+          const { createEmbeddingModel } = await import('@/lib/embedding-config');
           const embedding = createEmbeddingModel(model);
           const result = await embedding.embedQuery(text);
           
@@ -169,6 +169,7 @@ export async function POST(request: NextRequest) {
         const startTime = Date.now();
         
         try {
+          const { createEmbeddingModel } = await import('@/lib/embedding-config');
           const embedding = createEmbeddingModel(model);
           const results = await embedding.embedDocuments(texts);
           

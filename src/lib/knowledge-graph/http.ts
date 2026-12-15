@@ -539,11 +539,7 @@ export function knowledgeGraphJsonResponse(
   return NextResponse.json(body);
 }
 
-export function isKnowledgeGraphConsoleAvailable(
-  env: Pick<NodeJS.ProcessEnv, 'NODE_ENV'> = process.env
-): boolean {
-  return env.NODE_ENV !== 'production';
-}
+export { isKnowledgeGraphConsoleAvailable } from './console-availability';
 
 export function knowledgeGraphHttpError(
   error: unknown,

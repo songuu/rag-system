@@ -36,6 +36,7 @@ async function fixture(run,{url='https://app.test/documents',initial=session(),c
       require(name){
         if(name.endsWith('.css'))return {__esModule:true,default:new Proxy({},{get:(_t,k)=>String(k)})};
         if(name==='next/link')return {__esModule:true,default:({children,...props})=>React.createElement('a',props,children)};
+        if(name==='next/dynamic')return {__esModule:true,default:loader=>{const Lazy=React.lazy(loader);return props=>React.createElement(React.Suspense,{fallback:null},React.createElement(Lazy,props));}};
         if(name.startsWith('.')||name.startsWith('@/')){
           const base=name.startsWith('@/')?path.join(sourceRoot,name.slice(2)):path.resolve(path.dirname(filename),name);
           const resolved=[base,base+'.ts',base+'.tsx'].find(existsSync);if(!resolved)throw Error('Missing local module '+base);return load(resolved);

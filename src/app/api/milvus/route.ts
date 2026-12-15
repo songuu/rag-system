@@ -10,20 +10,14 @@ import {
   getModelDimension,
 } from '@/lib/milvus-client';
 import { v4 as uuidv4 } from 'uuid';
-import {
-  getEmbeddingModel,
-  generateQueryEmbedding,
-  selectModelForCollection,
-  vectorizeAndInsert,
-  DocumentInput,
-} from '@/lib/vectorization-utils';
+import type { DocumentInput } from '@/lib/vectorization-utils';
 import { 
   getMilvusConnectionConfig, 
   getMilvusConfigSummary,
   getMilvusProvider,
   isZillizCloud,
 } from '@/lib/milvus-config';
-import { getEmbeddingConfigSummary } from '@/lib/embedding-config';
+import { getEmbeddingConfigSummary } from '@/lib/embedding-config-env';
 import {
   REQUEST_LIMITS,
   RequestValidationError,
@@ -362,6 +356,7 @@ export async function POST(request: NextRequest) {
           console.warn(`[Milvus Insert] 这可能会导致插入失败！`);
         }
         
+        const { getEmbeddingModel } = await import('@/lib/vectorization-utils');
         const embeddings = getEmbeddingModel(actualModelName);
         
         // 为每个文档生成向量
@@ -474,6 +469,7 @@ export async function POST(request: NextRequest) {
         debugSearch(`[Milvus Search] Collection dimension: ${collectionDimension}D`);
 
         // 自动选择与集合维度匹配的模型
+        const { selectModelForCollection, generateQueryEmbedding } = await import('@/lib/vectorization-utils');
         const requestedEmbeddingModel = validateEmbeddingModelSelection(embeddingModel);
         const actualModel = selectModelForCollection(collectionDimension, requestedEmbeddingModel);
         debugSearch(`[Milvus Search] Auto-selected model: "${actualModel}"`);
@@ -634,6 +630,7 @@ export async function POST(request: NextRequest) {
         }));
         
         // 使用公共向量化工具
+        const { vectorizeAndInsert } = await import('@/lib/vectorization-utils');
         const result = await vectorizeAndInsert(milvus, documents, {
           embeddingModel: validateEmbeddingModelSelection(fileEmbeddingModel),
           chunkSize,

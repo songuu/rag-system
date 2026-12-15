@@ -1,13 +1,20 @@
 import { NextRequest } from 'next/server';
 import { canRagCapability, resolveRagSecurityContext } from '@/lib/security/request-context';
 import { runtimeJson, runtimeSecurityResponse } from '@/lib/security/runtime-response';
-import { getModelFactory, getConfigSummary } from '@/lib/model-config';
-import type { ModelProvider, ModelType } from '@/lib/model-config';
+import {
+  clearModelFactoryCache,
+  getConfigSummary,
+  getRegisteredModels,
+  registerModel,
+  reloadModelConfig,
+  validateModelConfig,
+} from '@/lib/model-config-env';
+import type { ModelProvider, ModelType } from '@/lib/model-config-env';
 import {
   getEmbeddingConfigSummary,
   validateEmbeddingConfig,
   reloadEmbeddingConfig,
-} from '@/lib/embedding-config';
+} from '@/lib/embedding-config-env';
 import { validateRuntimeModelAllowlistCoherence } from '@/lib/security/request-validation';
 
 /**
@@ -17,10 +24,9 @@ export async function GET(request: NextRequest) {
   try {
     const context = await resolveRagSecurityContext(request);
     const canManage = canRagCapability(context, 'manage-runtime');
-    const factory = getModelFactory();
     const summary = getConfigSummary();
-    const validation = factory.validateConfig();
-    const registeredModels = canManage ? factory.getRegisteredModels() : [];
+    const validation = validateModelConfig();
+    const registeredModels = canManage ? getRegisteredModels() : [];
     
     // 获取独立的 Embedding 配置
     const embeddingConfig = getEmbeddingConfigSummary();
@@ -104,8 +110,6 @@ export async function POST(request: NextRequest) {
     const body = await request.json();
     const { action } = body;
 
-    const factory = getModelFactory();
-
     switch (action) {
       case 'register': {
         const { id, type, config, description } = body;
@@ -133,7 +137,7 @@ export async function POST(request: NextRequest) {
           );
         }
 
-        factory.registerModel({
+        registerModel({
           id,
           type: type as ModelType,
           config: {
@@ -165,7 +169,7 @@ export async function POST(request: NextRequest) {
           );
         }
 
-        const deleted = factory.getRegisteredModels().some(m => m.id === id);
+        const deleted = getRegisteredModels().some(m => m.id === id);
         if (!deleted) {
           return runtimeJson(
             { success: false, error: `模型 ${id} 不存在` },
@@ -182,7 +186,7 @@ export async function POST(request: NextRequest) {
       }
 
       case 'reload': {
-        factory.reloadConfig();
+        reloadModelConfig();
         reloadEmbeddingConfig();
         
         const newSummary = getConfigSummary();
@@ -202,7 +206,7 @@ export async function POST(request: NextRequest) {
       }
 
       case 'clear-cache': {
-        factory.clearCache();
+        clearModelFactoryCache();
         
         return runtimeJson({
           success: true,

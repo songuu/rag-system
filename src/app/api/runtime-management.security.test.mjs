@@ -15,6 +15,11 @@ const modelStub = 'data:text/javascript,' + encodeURIComponent(`
 const record = name => globalThis.runtimeSecurityCalls.push(name);
 export function getConfigSummary() { record('summary'); return {provider:'openai',llmModel:'test',reasoningModel:'test',reasoningBaseUrl:'https://private.example/v1',fastLlmModel:'test',rerankerModel:'test',baseUrl:'https://private.example/v1',hasApiKey:true,requestPolicy:{timeoutMs:1},reasoningRequestPolicy:{timeoutMs:1}}; }
 export function getModelFactory() { record('factory'); return {validateConfig:()=>({valid:true,errors:[]}),getRegisteredModels:()=>[{name:'private-dynamic-model'}],registerModel:()=>record('register'),reloadConfig:()=>record('reload'),clearCache:()=>record('clear-cache')}; }
+export function validateModelConfig() { return {valid:true,errors:[]}; }
+export function getRegisteredModels() { return [{name:'private-dynamic-model'}]; }
+export function registerModel() { record('register'); }
+export function reloadModelConfig() { record('reload'); }
+export function clearModelFactoryCache() { record('clear-cache'); }
 export function getCurrentProvider() { return 'openai'; }
 export function getReasoningProvider() { return 'openai'; }
 export function createModelRequestTimeoutFetch() { record('transport'); return async()=>{record('network');return Response.json({models:[]});}; }
@@ -27,6 +32,7 @@ export function reloadEmbeddingConfig(){record('embedding-reload');}
 export function createEmbeddingModel(){record('embedding-model');return {embedQuery:async()=>[1,2,3],embedDocuments:async()=>[[1,2,3]]};}
 export function getEmbeddingDimension(){return 3;}
 export function getEmbeddingProvider(){return 'openai';}
+export function getAvailableEmbeddingModels(){return [];}
 export function resolveEmbeddingModelDimension(){return 3;}
 export function getEmbeddingFactory(){record('embedding-factory');return {getProvider:()=>'openai',getAvailableModels:()=>[]};}
 export const SILICONFLOW_MODELS={}, OLLAMA_EMBEDDING_MODELS={}, OPENAI_EMBEDDING_MODELS={};
@@ -37,8 +43,8 @@ export async function resolveOidcRagContext(_request, options) { return {...glob
 registerHooks({
   resolve(specifier, context, nextResolve) {
     if (specifier === './auth-runtime' && context.parentURL?.endsWith('/security/request-context.ts')) return {url:oidcRuntimeStub,shortCircuit:true};
-    if (specifier === '@/lib/model-config') return {url:modelStub,shortCircuit:true};
-    if (specifier === '@/lib/embedding-config') return {url:embeddingStub,shortCircuit:true};
+    if (specifier === '@/lib/model-config' || specifier === '@/lib/model-config-env') return {url:modelStub,shortCircuit:true};
+    if (specifier === '@/lib/embedding-config' || specifier === '@/lib/embedding-config-env') return {url:embeddingStub,shortCircuit:true};
     if (specifier === 'next/server') return nextResolve('next/server.js', context);
     if (specifier.startsWith('@/')) return nextResolve(pathToFileURL(path.resolve('src', specifier.slice(2)+'.ts')).href, context);
     if (specifier.startsWith('.') && context.parentURL?.startsWith('file:')) {

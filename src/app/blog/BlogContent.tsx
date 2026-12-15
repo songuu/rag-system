@@ -2,7 +2,7 @@
 
 import Link from 'next/link';
 import { useState } from 'react';
-import type { Article } from '@/lib/articles';
+import type { ArticleSummary } from '@/lib/articles';
 
 const categoryGradients: Record<string, string> = {
   '系统概览': 'from-blue-500 via-indigo-500 to-violet-600',
@@ -24,7 +24,7 @@ function ArticleCard({
   article,
   variant = 'default',
 }: {
-  article: Article;
+  article: ArticleSummary;
   variant?: 'featured' | 'default';
 }) {
   const gradient = categoryGradients[article.category] || categoryGradients['系统概览'];
@@ -107,7 +107,7 @@ export default function BlogContent({
   articles,
   categories,
 }: {
-  articles: Article[];
+  articles: ArticleSummary[];
   categories: string[];
 }) {
   const [selectedCategory, setSelectedCategory] = useState<string>('all');

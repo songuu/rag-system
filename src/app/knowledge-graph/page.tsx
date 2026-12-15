@@ -1,6 +1,6 @@
 import KnowledgeGraphConsole from '@/components/KnowledgeGraphConsole';
 import Link from 'next/link';
-import { isKnowledgeGraphConsoleAvailable } from '@/lib/knowledge-graph/http';
+import { isKnowledgeGraphConsoleAvailable } from '@/lib/knowledge-graph/console-availability';
 import PublishedDocumentGraph from '@/components/PublishedDocumentGraph';
 
 export default function KnowledgeGraphPage() {

@@ -12,6 +12,8 @@ export interface Article {
   readingTime: number;
 }
 
+export type ArticleSummary = Omit<Article, 'content'>;
+
 // Markdown 文件到文章的映射配置
 const ARTICLE_CONFIG: Record<string, { category: string; icon: string; description?: string }> = {
   'ADAPTIVE_ENTITY_RAG_GUIDE.md': {
@@ -193,6 +195,21 @@ export function getAllArticles(): Article[] {
   });
 
   return articles;
+}
+
+/**
+ * 获取文章摘要列表（不含正文内容，避免列表页将 20 篇完整 Markdown 序列化进首屏 HTML）
+ */
+export function getArticleSummaries(): ArticleSummary[] {
+  return getAllArticles().map(({ slug, title, description, fileName, category, icon, readingTime }) => ({
+    slug,
+    title,
+    description,
+    fileName,
+    category,
+    icon,
+    readingTime,
+  }));
 }
 
 /**

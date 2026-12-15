@@ -37,7 +37,7 @@ export function getReasoningProvider() { return 'ollama'; }
 
 registerHooks({
   resolve(specifier, context, nextResolve) {
-    if (specifier === '@/lib/model-config') {
+    if (specifier === '@/lib/model-config' || specifier === '@/lib/model-config-env') {
       return { url: modelConfigStubUrl, shortCircuit: true };
     }
     if (specifier === 'next/server') return nextResolve('next/server.js', context);

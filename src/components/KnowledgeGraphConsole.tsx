@@ -3,8 +3,11 @@
 import { ragAuthFetch as fetch } from '@/lib/security/auth-client';
 
 import Link from 'next/link';
+import dynamic from 'next/dynamic';
 import { useCallback, useEffect, useState, type FormEvent, type ReactNode } from 'react';
-import KnowledgeGraphView, { type GraphViewData } from './KnowledgeGraphView';
+import type { GraphViewData } from './KnowledgeGraphView';
+
+const KnowledgeGraphView = dynamic(() => import('./KnowledgeGraphView'), { ssr: false });
 
 type Health = {
   status: 'ready' | 'not_ready' | 'disabled';

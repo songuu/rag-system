@@ -1,5 +1,4 @@
 import { getCurrentRagSystem } from '../rag-instance';
-import { recordLangSmithFeedback } from '../langsmith/tracing';
 import { getPostgresRuntimeConfig, shouldUsePostgresPersistence } from '../postgres/env';
 import { PostgresTraceStore } from './postgres-trace-store';
 import type { TraceListPayload } from './ports';
@@ -91,6 +90,7 @@ export async function addTraceFeedbackToPersistence(
   }
 
   if (typeof score === 'number' || typeof score === 'boolean' || typeof score === 'string') {
+    const { recordLangSmithFeedback } = await import('../langsmith/tracing');
     const langSmithFeedbackId = await recordLangSmithFeedback({
       runId: traceId,
       key: 'user_feedback',

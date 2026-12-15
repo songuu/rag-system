@@ -81,6 +81,7 @@ function fixture({schema=defaultSchema,catalog=()=>catalogPayload(),scoped=false
       if(specifier==='@/lib/documents/metadata-form-contract')return metadataContract;
       if(specifier==='@/lib/security/auth-client')return {ragAuthFetch:fetcher};
       if(specifier==='next/link')return {__esModule:true,default:()=>null};
+      if(specifier==='next/dynamic')return {__esModule:true,default:()=>()=>null};
       if(specifier==='lucide-react')return new Proxy({},{get:()=>()=>null});
       if(specifier==='./KnowledgeWorkspace.module.css')return {__esModule:true,default:new Proxy({},{get:(_target,key)=>String(key)})};
       throw new Error('Unexpected workspace import: '+specifier);

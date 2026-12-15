@@ -7,12 +7,12 @@ import {
   getConfigSummary,
   getCurrentProvider,
   getReasoningProvider,
-} from '@/lib/model-config';
+} from '@/lib/model-config-env';
 import {
   getEmbeddingConfigSummary,
   getEmbeddingProvider,
   resolveEmbeddingModelDimension,
-} from '@/lib/embedding-config';
+} from '@/lib/embedding-config-env';
 import {
   OPENMAIC_LATEST_MODEL_NOTES,
   RECOMMENDED_MODELS,
@@ -22,6 +22,75 @@ import {
 } from '@/lib/model-catalog';
 
 const OLLAMA_BASE_URL = process.env.OLLAMA_BASE_URL || 'http://localhost:11434';
+const OLLAMA_TAGS_CACHE_TTL_MS = 10_000;
+
+interface CachedOllamaTags {
+  models: OllamaApiModel[];
+  expiresAt: number;
+}
+
+const ollamaTagsCache = new Map<string, CachedOllamaTags>();
+const ollamaTagsInFlight = new Map<string, Promise<OllamaApiModel[] | null>>();
+
+async function loadInstalledOllamaModels(
+  baseUrl: string,
+  fetchWithDeadline: typeof fetch,
+  bypassCache: boolean,
+  signal?: AbortSignal,
+): Promise<{ online: boolean; models: OllamaApiModel[] }> {
+  const now = Date.now();
+  if (!bypassCache) {
+    const cached = ollamaTagsCache.get(baseUrl);
+    if (cached && cached.expiresAt > now) {
+      return { online: true, models: cached.models };
+    }
+  }
+
+  let pending = !bypassCache ? ollamaTagsInFlight.get(baseUrl) : undefined;
+  if (!pending) {
+    // 共享单次 /api/tags 查询，避免多页面并发挂载重复唤醒 Ollama，且单个调用方取消不会中断共享请求
+    pending = (async () => {
+      try {
+        const statusResponse = await fetchWithDeadline(`${baseUrl}/api/tags`, {
+          method: 'GET',
+          headers: { 'Content-Type': 'application/json' },
+        });
+        if (!statusResponse.ok) return null;
+        const data = await statusResponse.json();
+        const normalized = normalizeInstalledOllamaModels(Array.isArray(data.models) ? data.models : []);
+        ollamaTagsCache.set(baseUrl, {
+          models: normalized,
+          expiresAt: Date.now() + OLLAMA_TAGS_CACHE_TTL_MS,
+        });
+        return normalized;
+      } catch (ollamaError) {
+        console.warn('Ollama 服务不可用:', ollamaError);
+        return null;
+      } finally {
+        if (ollamaTagsInFlight.get(baseUrl) === pending) {
+          ollamaTagsInFlight.delete(baseUrl);
+        }
+      }
+    })();
+    if (!bypassCache) ollamaTagsInFlight.set(baseUrl, pending);
+  }
+
+  if (signal?.aborted) {
+    throw signal.reason ?? new DOMException('Aborted', 'AbortError');
+  }
+  const models = signal
+    ? await new Promise<OllamaApiModel[] | null>((resolve, reject) => {
+        const onAbort = () => reject(signal.reason ?? new DOMException('Aborted', 'AbortError'));
+        signal.addEventListener('abort', onAbort, { once: true });
+        void pending!.then(
+          result => { signal.removeEventListener('abort', onAbort); resolve(result); },
+          err => { signal.removeEventListener('abort', onAbort); reject(err); },
+        );
+      })
+    : await pending;
+
+  return models ? { online: true, models } : { online: false, models: [] };
+}
 
 // ==================== 提供商配置检测 ====================
 
@@ -281,55 +350,51 @@ export async function GET(request: NextRequest) {
 
     // 如果需要加载 Ollama 模型（任何一个提供商使用 Ollama）
     if (providerConfig.needsOllamaModels) {
-      try {
-        const statusResponse = await fetchWithDeadline(`${OLLAMA_BASE_URL}/api/tags`, {
-          method: 'GET',
-          headers: { 'Content-Type': 'application/json' },
-          signal: request.signal,
-        });
+      const bypassCache = request.nextUrl?.searchParams?.get('refresh') === '1'
+        || request.nextUrl?.searchParams?.get('fresh') === '1';
+      const fetched = await loadInstalledOllamaModels(
+        OLLAMA_BASE_URL,
+        fetchWithDeadline,
+        bypassCache,
+        request.signal,
+      );
+      if (fetched.online) {
+        ollamaOnline = true;
+        allOllamaModels = fetched.models;
 
-        if (statusResponse.ok) {
-          ollamaOnline = true;
-          const data = await statusResponse.json();
-          allOllamaModels = normalizeInstalledOllamaModels(Array.isArray(data.models) ? data.models : []);
+        // 分类 Ollama 本地模型
+        for (const model of allOllamaModels) {
+          const modelName = model.name;
+          const category = categorizeModelName(modelName);
 
-          // 分类 Ollama 本地模型
-          for (const model of allOllamaModels) {
-            const modelName = model.name;
-            const category = categorizeModelName(modelName);
+          const modelInfo: RuntimeModelInfo = {
+            name: modelName,
+            displayName: modelName.replace(/:latest$/u, ''),
+            tag: modelName.split(':')[1] || 'latest',
+            size: model.size ?? 0,
+            sizeFormatted: formatBytes(model.size ?? 0),
+            modifiedAt: model.modified_at,
+            digest: model.digest,
+            category,
+            ...getModelCapabilityProfile('ollama', modelName, category),
+            ...(category === 'embedding'
+              ? { dimension: resolveEmbeddingModelDimension(modelName) }
+              : {}),
+            isRemote: false,
+            provider: 'ollama',
+          };
 
-            const modelInfo: RuntimeModelInfo = {
-              name: modelName,
-              displayName: modelName.replace(/:latest$/u, ''),
-              tag: modelName.split(':')[1] || 'latest',
-              size: model.size ?? 0,
-              sizeFormatted: formatBytes(model.size ?? 0),
-              modifiedAt: model.modified_at,
-              digest: model.digest,
-              category,
-              ...getModelCapabilityProfile('ollama', modelName, category),
-              ...(category === 'embedding'
-                ? { dimension: resolveEmbeddingModelDimension(modelName) }
-                : {}),
-              isRemote: false,
-              provider: 'ollama',
-            };
-
-            // 只添加到对应的使用 Ollama 的类别
-            if (category === 'reasoning' && providerConfig.reasoning.isOllama) {
-              reasoningModels.push(modelInfo);
-            } else if (category === 'llm' && providerConfig.llm.isOllama) {
-              llmModels.push(modelInfo);
-            } else if (category === 'embedding' && providerConfig.embedding.isOllama) {
-              embeddingModels.push(modelInfo);
-            } else if (category === 'unknown') {
-              unknownModels.push(modelInfo);
-            }
+          // 只添加到对应的使用 Ollama 的类别
+          if (category === 'reasoning' && providerConfig.reasoning.isOllama) {
+            reasoningModels.push(modelInfo);
+          } else if (category === 'llm' && providerConfig.llm.isOllama) {
+            llmModels.push(modelInfo);
+          } else if (category === 'embedding' && providerConfig.embedding.isOllama) {
+            embeddingModels.push(modelInfo);
+          } else if (category === 'unknown') {
+            unknownModels.push(modelInfo);
           }
         }
-      } catch (ollamaError) {
-        console.warn('Ollama 服务不可用:', ollamaError);
-        // Ollama 不可用时，如果某个提供商需要 Ollama，记录警告
       }
     }
 
@@ -531,6 +596,7 @@ export async function POST(request: NextRequest) {
       if (!response.ok) {
         throw new Error('Failed to initiate model pull');
       }
+      ollamaTagsCache.delete(OLLAMA_BASE_URL);
 
       return runtimeJson({
         success: true,
@@ -549,6 +615,7 @@ export async function POST(request: NextRequest) {
       if (!response.ok) {
         throw new Error('Failed to delete model');
       }
+      ollamaTagsCache.delete(OLLAMA_BASE_URL);
 
       return runtimeJson({
         success: true,

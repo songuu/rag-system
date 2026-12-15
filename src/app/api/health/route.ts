@@ -1,8 +1,8 @@
 import { NextResponse, type NextRequest } from 'next/server';
 import type { ServiceComponentRole } from '@/lib/ops/service-health-and-alerts';
 import { getCurrentRagSystem } from '@/lib/rag-instance';
-import { getConfigSummary } from '@/lib/model-config';
-import { getEmbeddingConfigSummary } from '@/lib/embedding-config';
+import { getConfigSummary } from '@/lib/model-config-env';
+import { getEmbeddingConfigSummary } from '@/lib/embedding-config-env';
 import {
   isVectorBackendDisabled,
   resolveRagVectorBackend,
@@ -50,16 +50,16 @@ export async function GET(request: NextRequest) {
         timestamp: new Date().toISOString(),
       }, { status: persistence.schemaReady ? 200 : 503, headers: { 'cache-control': 'no-store' } });
     }
-    const elasticsearch = await checkElasticsearchReadiness(
-      getElasticsearchRuntimeConfig()
-    );
-    const persistence = shouldUsePostgresPersistence(postgresConfig)
-      ? await resolvePostgresReadiness(postgresConfig)
-      : {
-          backend: 'local' as const,
-          connected: null,
-          schemaReady: null,
-        };
+    const [elasticsearch, persistence] = await Promise.all([
+      checkElasticsearchReadiness(getElasticsearchRuntimeConfig()),
+      shouldUsePostgresPersistence(postgresConfig)
+        ? resolvePostgresReadiness(postgresConfig)
+        : Promise.resolve({
+            backend: 'local' as const,
+            connected: null,
+            schemaReady: null,
+          }),
+    ]);
 
     if (
       (persistence.backend === 'postgres' && !persistence.schemaReady)

@@ -1,7 +1,10 @@
 'use client';
 
 import React, { useState, useMemo } from 'react';
-import LangSmithReactFlowGraph, { type LangSmithFlowStep } from './LangSmithReactFlowGraph';
+import dynamic from 'next/dynamic';
+import type { LangSmithFlowStep } from './LangSmithReactFlowGraph';
+
+const LangSmithReactFlowGraph = dynamic(() => import('./LangSmithReactFlowGraph'), { ssr: false });
 
 // ==================== 类型定义 ====================
 

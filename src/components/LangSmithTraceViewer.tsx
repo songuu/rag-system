@@ -1,8 +1,11 @@
 'use client';
 
 import React, { useState, useMemo } from 'react';
-import LangSmithReactFlowGraph, { type LangSmithFlowStep } from './LangSmithReactFlowGraph';
+import dynamic from 'next/dynamic';
+import type { LangSmithFlowStep } from './LangSmithReactFlowGraph';
 import { parseWorkflowStepMetrics, workflowStepMetricEntries, type WorkflowStepMetrics } from '@/lib/rag/workflow-step-metrics';
+
+const LangSmithReactFlowGraph = dynamic(() => import('./LangSmithReactFlowGraph'), { ssr: false });
 
 type LangSmithViewerTab = 'timeline' | 'tree' | 'metrics' | 'debug';
 
