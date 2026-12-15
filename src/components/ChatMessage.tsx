@@ -305,18 +305,22 @@ function analyzeMatchReasons(content: string, query: string, similarity: number)
 
 // 智能高亮组件
 function SmartHighlight({ content, query, maxLength = 500 }: { content: string; query: string; maxLength?: number }) {
-  const highlighted = useMemo(() => {
+  const segments = useMemo(() => {
     const queryTerms = query.toLowerCase().split(/[\s,，。？！、]+/).filter(t => t.length > 1);
-    if (queryTerms.length === 0) return content;
-    
-    // 创建高亮正则
-    const pattern = new RegExp(`(${queryTerms.map(t => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|')})`, 'gi');
-    
+    if (queryTerms.length === 0) {
+      const text = content.length > maxLength ? content.slice(0, maxLength) + '...' : content;
+      return [{ text, highlighted: false }];
+    }
+
+    // 创建高亮正则（仅通过 React 节点渲染，绝不拼接 HTML 字符串，杜绝检索片段 XSS）
+    const escaped = queryTerms.map(t => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|');
+    const pattern = new RegExp(`(${escaped})`, 'gi');
+
     // 截取内容
     let displayContent = content;
     if (content.length > maxLength) {
       // 尝试找到第一个匹配位置，从那里开始截取
-      const firstMatch = content.toLowerCase().search(pattern);
+      const firstMatch = content.toLowerCase().search(new RegExp(escaped, 'i'));
       if (firstMatch > 50) {
         const start = Math.max(0, firstMatch - 50);
         displayContent = '...' + content.slice(start, start + maxLength) + '...';
@@ -324,16 +328,25 @@ function SmartHighlight({ content, query, maxLength = 500 }: { content: string; 
         displayContent = content.slice(0, maxLength) + '...';
       }
     }
-    
-    // 高亮替换
-    return displayContent.replace(pattern, '<mark class="bg-yellow-200 text-yellow-900 px-0.5 rounded font-medium">$1</mark>');
+
+    return displayContent
+      .split(pattern)
+      .map((text, index) => ({ text, highlighted: index % 2 === 1 }))
+      .filter(segment => segment.text.length > 0);
   }, [content, query, maxLength]);
-  
+
   return (
-    <div 
-      className="text-sm text-gray-700 leading-relaxed whitespace-pre-wrap"
-      dangerouslySetInnerHTML={{ __html: highlighted }}
-    />
+    <div className="text-sm text-gray-700 leading-relaxed whitespace-pre-wrap">
+      {segments.map((segment, index) =>
+        segment.highlighted ? (
+          <mark key={index} className="bg-yellow-200 text-yellow-900 px-0.5 rounded font-medium">
+            {segment.text}
+          </mark>
+        ) : (
+          <React.Fragment key={index}>{segment.text}</React.Fragment>
+        )
+      )}
+    </div>
   );
 }
 

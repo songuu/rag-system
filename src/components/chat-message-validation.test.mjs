@@ -99,3 +99,8 @@ test('ChatMessage.tsx renders accessible role="status" disclosures for repaired,
   assert.match(source, /严格证据模式下仅保留有来源支撑的陈述/);
   assert.match(source, /已撤回且未写入会话历史/);
 });
+
+test('ChatMessage.tsx never passes retrieved content into dangerouslySetInnerHTML', async () => {
+  const source = await readFile(path.resolve('src/components/ChatMessage.tsx'), 'utf8');
+  assert.doesNotMatch(source, /dangerouslySetInnerHTML/);
+});

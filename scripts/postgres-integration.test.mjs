@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
 import { registerHooks } from 'node:module';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -54,7 +54,7 @@ test('real PostgreSQL migration and persistence round trip', {
   const corpusId = `corpus-${suffix}`;
   const appRole = `rag_app_${suffix}`;
   const appPassword = `runtime_${suffix}_A1`;
-  const backfillRoot = await mkdtemp(path.join(tmpdir(), 'rag-pg-backfill-integration-'));
+  const backfillRoot = await realpath(await mkdtemp(path.join(tmpdir(), 'rag-pg-backfill-integration-')));
   const client = new pg.Client({ connectionString: databaseUrl, ssl: false });
   let appClient;
   await client.connect();
