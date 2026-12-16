@@ -96,7 +96,9 @@ test('cancellation closes the observer before noncooperative results arrive',asy
 test('parallel provider wall time does not exceed the actual Ask wall time',async()=>{
   const response=await captureAskProviderUsage(async()=>{
     await Promise.all([1,2,3].map(()=>observeProviderInvocation('generation',async()=>{
-      await new Promise(resolve=>setTimeout(resolve,12));return {usage_metadata:{input_tokens:1,output_tokens:1}};
+      const started=performance.now();
+      while(performance.now()-started<12)await new Promise(resolve=>setTimeout(resolve,12));
+      return {usage_metadata:{input_tokens:1,output_tokens:1}};
     })));
     return Response.json({});
   });
