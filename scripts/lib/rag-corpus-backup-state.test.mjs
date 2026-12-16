@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {randomBytes} from 'node:crypto';
-import {readFile,writeFile,lstat,realpath,rm,access} from 'node:fs/promises';
+import {mkdir,readFile,writeFile,lstat,realpath,rm,access} from 'node:fs/promises';
 import path from 'node:path';
 import {Readable} from 'node:stream';
 import {createPrivateDirectory} from './rag-backup-state.mjs';
@@ -18,7 +18,7 @@ const body={profile:'rag-backup-resource-plan/v2',scope,sharedInventoryDigest:nu
 const plan={...body,planDigest:backupSha(stableBackupJson(body))};
 async function local(work){
  const suffix=randomBytes(8).toString('hex'),directory=path.resolve('.codex-tmp/t08-b5b-state-'+suffix),marker='t08-b5b-state:'+suffix;
- await createPrivateDirectory(directory);await writeFile(path.join(directory,'.owner'),marker);
+ await mkdir(path.dirname(directory),{recursive:true});await createPrivateDirectory(directory);await writeFile(path.join(directory,'.owner'),marker);
  try{await work(directory);}finally{
   assert.equal(path.dirname(await realpath(directory)),await realpath('.codex-tmp'));assert.equal((await lstat(directory)).isSymbolicLink(),false);
   assert.match(path.basename(directory),/^t08-b5b-state-[a-f0-9]{16}$/);assert.equal(await readFile(path.join(directory,'.owner'),'utf8'),marker);

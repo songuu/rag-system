@@ -119,6 +119,7 @@ async function removeTestDirectory(directory) {
 async function ownedDirectory(t) {
   const runName = 't10c2-browser-state' + randomBytes(8).toString('hex');
   const directory = fixtureDirectory(process.cwd(), runName);
+  await mkdir(path.dirname(directory), { recursive: true });
   await mkdir(directory);
   await writeFile(path.join(directory, 'fixture-owner.json'), JSON.stringify({ pid: process.pid, runName }), { flag: 'wx' });
   t.after(() => removeTestDirectory(directory));

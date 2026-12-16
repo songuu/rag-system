@@ -203,7 +203,12 @@ test('a cancelled or deadline-expired preload waiter cannot cancel the shared jo
   const rejected=assert.rejects(cancelled,{name:'AbortError'}),survivor=readiness.warmOllamaEmbeddingModel(embedding,options);
   try {
     await new Promise(resolve=>setImmediate(resolve));controller.abort();await rejected;assert.equal(calls,0);assert.equal(providerSignal.aborted,false);
-    await assert.rejects(readiness.warmOllamaEmbeddingModel(embedding,{...options,signal:AbortSignal.timeout(10)}),{name:'TimeoutError'});
+    // Node 22/24 intentionally unref AbortSignal.timeout's internal timer. A real
+    // fetch keeps the event loop alive; this synthetic pending promise does not.
+    const keepAlive=setTimeout(()=>{},1_000);
+    try {
+      await assert.rejects(readiness.warmOllamaEmbeddingModel(embedding,{...options,signal:AbortSignal.timeout(10)}),{name:'TimeoutError'});
+    } finally {clearTimeout(keepAlive);}
     assert.equal(calls,0);generation.resolve();assert.equal((await survivor).phase,'ready');assert.equal(calls,1);
     await readiness.warmOllamaEmbeddingModel(embedding,options);assert.equal(calls,2,'completed readiness still requires a fresh residency probe');
   } finally {generation.resolve();await survivor;await rejected;}

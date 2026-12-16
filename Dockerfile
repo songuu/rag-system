@@ -7,7 +7,7 @@ ENV PNPM_HOME="/pnpm" \
     npm_config_registry="${NPM_CONFIG_REGISTRY}" \
     NEXT_TELEMETRY_DISABLED="1"
 WORKDIR /app
-RUN corepack enable && corepack prepare pnpm@12.3.4 --activate
+RUN npm install --global pnpm@12.3.4 --no-audit --no-fund
 
 FROM base AS deps
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
