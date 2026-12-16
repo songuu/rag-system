@@ -74,7 +74,7 @@ if [[ -d db/postgres || -f scripts/migrate-postgres.mjs ]]; then
   mkdir -p "$STAGE/db"
   cp -a db/postgres "$STAGE/db/postgres"
   mkdir -p "$STAGE/scripts"
-  cp -a scripts/migrate-postgres.mjs "$STAGE/scripts/migrate-postgres.mjs"
+  pnpm exec esbuild scripts/migrate-postgres.mjs --bundle --platform=node --format=esm --external:pg --outfile="$STAGE/scripts/migrate-postgres.mjs"
 fi
 tar -C "$STAGE" -czf "$ARTIFACT" .
 if [[ -d db/postgres ]]; then

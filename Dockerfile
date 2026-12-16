@@ -24,6 +24,8 @@ ENV NODE_ENV="production"
 RUN pnpm build
 RUN pnpm graph:control-worker:build
 RUN pnpm search:index-worker:build
+RUN pnpm exec esbuild scripts/migrate-postgres.mjs --bundle --platform=node --format=esm --external:pg --outfile=.next/migrate-postgres.mjs \
+  && mv .next/migrate-postgres.mjs scripts/migrate-postgres.mjs
 
 FROM base AS runner
 ARG RAG_BASE_PATH=/rag-system
@@ -46,6 +48,7 @@ COPY --from=builder --chown=nextjs:nodejs /app/db/postgres ./db/postgres
 COPY --from=builder --chown=nextjs:nodejs /app/scripts/migrate-postgres.mjs ./scripts/migrate-postgres.mjs
 COPY --from=builder --chown=nextjs:nodejs /app/scripts/backfill-local-postgres.mjs ./scripts/backfill-local-postgres.mjs
 COPY --from=builder --chown=nextjs:nodejs /app/scripts/verify-postgres-runtime.mjs ./scripts/verify-postgres-runtime.mjs
+RUN node --input-type=module -e "await import('/app/scripts/migrate-postgres.mjs'); await import('/app/scripts/backfill-local-postgres.mjs'); await import('/app/scripts/verify-postgres-runtime.mjs');"
 COPY --from=builder --chown=nextjs:nodejs /app/deploy/songuu/run-rag-system.cjs ./run-rag-system.cjs
 RUN mkdir -p /app/uploads /app/reasoning-uploads /app/adaptive-rag-uploads \
   && chown -R nextjs:nodejs /app/uploads /app/reasoning-uploads /app/adaptive-rag-uploads
