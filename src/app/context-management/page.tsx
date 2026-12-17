@@ -175,7 +175,7 @@ export default function ContextManagementPage() {
   const syncUrlParams = useCallback(
     (nextMode: 'insights' | 'dissector' | 'compression' | 'legacy', nextSessionId: string | null) => {
       if (typeof window === 'undefined') return;
-      const url = new URL(window.location.href);
+      const url = new window.URL(window.location.href);
       url.searchParams.set('mode', nextMode);
       if (nextSessionId && (nextMode === 'dissector' || nextMode === 'compression')) {
         url.searchParams.set('sessionId', nextSessionId);
@@ -189,8 +189,9 @@ export default function ContextManagementPage() {
 
   // 支持从首页直接深链进入指定模式与当前对话拆解（例如 ?mode=dissector&sessionId=ask-live-demo-session）
   useEffect(() => {
-    const timer = setTimeout(() => {
-      const params = new URLSearchParams(window.location.search);
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => {
+      const params = new window.URLSearchParams(window.location.search);
       const paramMode = params.get('mode');
       const paramSessionId = params.get('sessionId')?.trim() || null;
       const resolvedMode: 'insights' | 'dissector' | 'compression' | 'legacy' =
@@ -202,18 +203,23 @@ export default function ContextManagementPage() {
       if (paramSessionId) setSelectedDissectSessionId(paramSessionId);
       if (resolvedMode !== 'insights') {
         setWorkspaceMode(resolvedMode);
-        void fetch('/rag-api/context-management/compression?action=insights&range=30d&source=all')
+        void fetch('/rag-api/context-management/compression?action=insights&range=30d&source=all', {
+          signal: controller.signal,
+        })
           .then(async res => {
-            if (!res.ok) return;
+            if (!res.ok || controller.signal.aborted) return;
             const data = await res.json();
-            if (data.success && Array.isArray(data.sessions)) {
+            if (!controller.signal.aborted && data.success && Array.isArray(data.sessions)) {
               setInsightSessions(data.sessions);
             }
           })
           .catch(() => {});
       }
     }, 0);
-    return () => clearTimeout(timer);
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+    };
   }, []);
 
   // 初始化

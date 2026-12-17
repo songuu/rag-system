@@ -22,6 +22,9 @@ function load(relative, overrides = {}) {
       if (name === 'next/link') return { __esModule: true, default: ({ children, ...props }) => React.createElement('a', props, children) };
       if (name === '@/lib/maic/slide-animation') return { buildDefaultSlideAnimations: () => [], shouldHoldFocus: () => false };
       if (name === '@/lib/security/auth-client') return { ragAuthFetch: overrides.fetch ?? globalThis.fetch };
+      if (name === '@/components/ContextCompressionWorkspace') return { ContextCompressionWorkspace: () => null };
+      if (name === '@/components/ContextInsightsDashboard') return { ContextInsightsDashboard: () => null };
+      if (name === '@/components/SessionContextDissector') return { SessionContextDissector: () => null };
       throw Error('Unexpected import: ' + name);
     }, ...overrides });
   return record.exports;

@@ -234,14 +234,27 @@ export default function HomePage() {
     prefixDriftCount: number;
   } | null>(null);
 
+  const liveContextRequestRef = useRef<AbortController | null>(null);
+  const liveContextUnavailableRef = useRef(false);
+
   const refreshLiveContextBadge = useCallback(() => {
-    void fetch(
-      `/rag-api/context-management/compression?action=session-dissection&sessionId=${encodeURIComponent(currentLiveContextSessionId)}`
-    )
-      .then(async res => {
-        if (!res.ok) return;
+    if (publicationModeRef.current || liveContextUnavailableRef.current) return;
+    liveContextRequestRef.current?.abort();
+    const controller = new AbortController();
+    liveContextRequestRef.current = controller;
+    void Promise.resolve()
+      .then(async () => {
+        const res = await fetch(
+          `/rag-api/context-management/compression?action=session-dissection&sessionId=${encodeURIComponent(currentLiveContextSessionId)}`,
+          { cache: 'no-store', signal: controller.signal }
+        );
+        if (res.status === 410 || res.status === 404) {
+          liveContextUnavailableRef.current = true;
+          return;
+        }
+        if (!res.ok || controller.signal.aborted) return;
         const json = await res.json();
-        if (json.success && json.dissection) {
+        if (!controller.signal.aborted && json.success && json.dissection) {
           setLiveContextBadge({
             totalTokens: json.dissection.totalTokensConsumed ?? 0,
             cacheHitRatio: json.dissection.cumulativeCacheHitRatio ?? 0,
@@ -250,15 +263,23 @@ export default function HomePage() {
           });
         }
       })
-      .catch(() => {});
+      .catch(() => {})
+      .finally(() => {
+        if (liveContextRequestRef.current === controller) {
+          liveContextRequestRef.current = null;
+        }
+      });
   }, [currentLiveContextSessionId]);
 
   useEffect(() => {
-    const timer = setTimeout(() => {
-      refreshLiveContextBadge();
-    }, 0);
-    return () => clearTimeout(timer);
-  }, [refreshLiveContextBadge]);
+    if (!runtimeStatusLoaded || publicationMode) return;
+    refreshLiveContextBadge();
+  }, [publicationMode, refreshLiveContextBadge, runtimeStatusLoaded]);
+
+  useEffect(() => () => {
+    liveContextRequestRef.current?.abort();
+    liveContextRequestRef.current = null;
+  }, []);
 
   const askAbortControllerRef = useRef<AbortController | null>(null);
   const conversationHistoryRef = useRef<ConversationHistoryMessage[]>([]);
