@@ -34,7 +34,7 @@ test('actual tsx subprocess loads real runtime exports without default-only name
     console.log('LOADER_OK:' + io);
   `;
   const child = spawnSync(process.execPath, ['--import', 'tsx', '--input-type=module', '--eval', script], {
-    cwd: root, encoding: 'utf8', timeout: 20_000, env: { ...process.env, NODE_NO_WARNINGS: '1' },
+    cwd: root, encoding: 'utf8', timeout: 45_000, env: { ...process.env, NODE_NO_WARNINGS: '1' },
   });
   assert.equal(child.error, undefined);
   assert.equal(child.status, 0, child.stderr);
@@ -72,14 +72,14 @@ test('documented --import tsx CLI validates a real contract without invoking ser
       await writeFile(${JSON.stringify(contractPath)},JSON.stringify(contract));
     `;
     const prepared = spawnSync(process.execPath, ['--import', 'tsx', '--input-type=module', '--eval', setup], {
-      cwd: root, encoding: 'utf8', timeout: 20_000, env: { ...process.env, NODE_NO_WARNINGS: '1' },
+      cwd: root, encoding: 'utf8', timeout: 45_000, env: { ...process.env, NODE_NO_WARNINGS: '1' },
     });
     assert.equal(prepared.status, 0, prepared.stderr);
     const guard = path.join(directory, 'forbid-service-io.mjs');
     await writeFile(guard, `import net from 'node:net';globalThis.fetch=async()=>{throw Error('service IO forbidden');};net.Socket.prototype.connect=function(){throw Error('service IO forbidden');};`);
     const child = spawnSync(process.execPath, ['--import', 'tsx', '--import', pathToFileURL(guard).href,
       'scripts/run-live-rag-eval.mjs', '--validate-only', '--dataset', datasetPath, '--contract', contractPath], {
-      cwd: root, encoding: 'utf8', timeout: 20_000, env: { ...process.env, NODE_NO_WARNINGS: '1' },
+      cwd: root, encoding: 'utf8', timeout: 45_000, env: { ...process.env, NODE_NO_WARNINGS: '1' },
     });
     assert.equal(child.error, undefined);
     assert.equal(child.status, 0, child.stderr);

@@ -72,6 +72,27 @@ services:
       disable: true
     restart: unless-stopped
 
+  ingestion-worker:
+    image: rag-system:local
+    profiles: ["ingestion"]
+    env_file:
+      - path: .env.container
+        required: false
+    command: ["node", "ingestion-worker.cjs", "--watch"]
+    environment:
+      NODE_ENV: production
+      RAG_INGESTION_WORKER_ENABLED: ${RAG_INGESTION_WORKER_ENABLED:-true}
+      RAG_UNIFIED_PUBLICATION_MODE: ${RAG_UNIFIED_PUBLICATION_MODE:-active}
+      POSTGRES_DB: ""
+      POSTGRES_USER: ""
+      POSTGRES_PASSWORD: ""
+      POSTGRES_HOST_PORT: ""
+      POSTGRES_MIGRATION_URL: ""
+      POSTGRES_APP_ROLE: ""
+    healthcheck:
+      disable: true
+    restart: unless-stopped
+
 volumes:
   rag_uploads:
   rag_reasoning_uploads:

@@ -462,6 +462,28 @@ test('reader configuration rejects privileged identities, insecure ES, remote Mi
   }
 });
 
+test('reader configuration permits allowlisted container/VPC hosts while preserving TLS and least-privilege constraints',()=>{
+  const cloud = resolvePublicationReaderConfig({
+    ...config,
+    RAG_PUBLICATION_ALLOWED_HOSTS: 'elasticsearch,milvus.internal',
+    ELASTICSEARCH_URL: 'https://elasticsearch:9200',
+    MILVUS_LOCAL_ADDRESS: 'milvus.internal:19530',
+  });
+  assert.equal(cloud.node, 'https://elasticsearch:9200/');
+  assert.equal(cloud.milvusAddress, 'milvus.internal:19530');
+
+  for (const invalid of [
+    { RAG_PUBLICATION_ALLOWED_HOSTS: '*.internal', ELASTICSEARCH_URL: 'https://es.internal:9200' },
+    { RAG_PUBLICATION_ALLOWED_HOSTS: 'elasticsearch', MILVUS_LOCAL_ADDRESS: 'unlisted.internal:19530' },
+    { RAG_PUBLICATION_ALLOWED_HOSTS: 'elasticsearch,milvus', ELASTICSEARCH_URL: 'http://elasticsearch:9200' },
+    { RAG_PUBLICATION_ALLOWED_HOSTS: 'elasticsearch,milvus', ELASTICSEARCH_URL: 'https://elasticsearch:9200', ELASTICSEARCH_CA_FINGERPRINT: '' },
+    { RAG_PUBLICATION_ALLOWED_HOSTS: 'elasticsearch,milvus', ELASTICSEARCH_URL: 'https://elasticsearch:9200', ELASTICSEARCH_USERNAME: 'elastic' },
+    { RAG_PUBLICATION_ALLOWED_HOSTS: 'elasticsearch,milvus', MILVUS_LOCAL_ADDRESS: 'milvus:19530', MILVUS_TOKEN: 'root:secret' },
+  ]) {
+    assert.throws(() => resolvePublicationReaderConfig({ ...config, ...invalid }), error => error.code === 'PUBLICATION_READ_UNAVAILABLE');
+  }
+});
+
 test('pre-cancelled search does no backend IO',async()=>{
   globalThis.publicationSearchCalls=[];
   const controller=new AbortController();controller.abort();

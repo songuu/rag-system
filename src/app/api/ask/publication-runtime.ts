@@ -7,6 +7,7 @@ import { createPublicationSelectionStage } from '@/lib/documents/publication-can
 import { createRetrievalScope } from '@/lib/security/retrieval-scope';
 import { createLLM } from '@/lib/model-config';
 import { ANSWER_MAX_OUTPUT_TOKENS, assertCompleteAnswer } from '@/lib/models/answer-output';
+import { streamAnswerMessage } from '@/lib/models/answer-stream';
 import { composeEvidenceContextV2 } from '@/lib/rag/core/context-composer';
 import { createMilvusAnswerMessages } from '@/lib/rag/retrieval/ask-route-contract';
 import { assertGroundedAnswerPresentation } from '@/lib/rag/retrieval/answer-presentation';
@@ -20,7 +21,8 @@ import {
   STRICT_EVIDENCE_DEFAULT_REPAIR_BUDGET_MS,
 } from '@/lib/rag/citations/strict-evidence-policy';
 import { publicationReadWithin } from '@/lib/documents/publication-read-deadline';
-import { observeProviderInvocation, observeAskStage, peekCurrentAskProviderUsage, setAskObservationMetadata } from '@/lib/rag/core/provider-usage-observer';
+import { emitAskAnswerDelta, isAskAnswerStreamingEnabled, observeProviderInvocation, observeAskStage, peekCurrentAskProviderUsage, setAskObservationMetadata } from '@/lib/rag/core/provider-usage-observer';
+import { isPublicationBoundedAgentEnabled } from '@/lib/rag/core/streaming-policy';
 import { PublicationRetrievalPolicyError, PublicationLexicalProfileUnavailableError } from '@/lib/documents/publication-retrieval-policy';
 import { resolveKnowledgeConfig, knowledgeConfigIdentity, assertKnowledgeConfigPrecondition } from '@/lib/knowledge/config-resolver';
 import { KnowledgeConfigError } from '@/lib/knowledge/config-store';
@@ -108,7 +110,7 @@ export async function executePublishedAsk(request: NextRequest, prepared: Prepar
       if (retrieved.diagnostics.viewDigest !== viewDigest) throw new RequestValidationError('PUBLICATION_VIEW_CHANGED', '知识库版本已更新，请重试。', 409);
       const searchTime = Date.now() - started;
       const contextStarted = performance.now();
-      const pack = composeEvidenceContextV2(retrieved.evidence, { maxTokens: contextTokenBudget, scope, order: 'retrieval' });
+      let pack = composeEvidenceContextV2(retrieved.evidence, { maxTokens: contextTokenBudget, scope, order: 'retrieval' });
       record?.observe({ kind: 'stage', name: 'context', state: pack.includedEvidence.length ? 'completed' : 'empty',
         elapsedMs: Math.round(performance.now() - contextStarted), inputCount: retrieved.evidence.length,
         outputCount: pack.includedEvidence.length });
@@ -125,39 +127,117 @@ export async function executePublishedAsk(request: NextRequest, prepared: Prepar
         evidenceChunkCount: pack.includedEvidence.length,
         contextTokenBudget,
       });
+      const strictEvidenceEnabled = active?.answer.strictEvidence === true;
       let answer = '根据当前知识库无法回答该问题。';
       let llmTime = 0;
       let generationInvoked = false;
+      let liveDraftStreamed = false;
+      let agentSummary: Record<string, unknown> | undefined;
       if (pack.includedEvidence.length && pack.context.trim()) {
         const { invokeGenerationWithDeadline } = await import('./runtime');
-        const messages = createMilvusAnswerMessages({ question: input.question, context: pack.context, evidence: pack.includedEvidence });
         const generationStarted = Date.now();
-        const result = await invokeGenerationWithDeadline({ modelKey: `answer:${model}`,
-          timeoutMs: RAG_GENERATION_EXECUTION_BUDGET_MS, signal,
-          invoke: async signal => {
-            const llm = createLLM(model, { requestTimeoutMs: RAG_GENERATION_EXECUTION_BUDGET_MS,
-              requestSignal: signal, maxTokens: maxOutputTokens });
-            return resolveGroundedJudgmentAnswer({question:input.question,evidence:pack.includedEvidence,
-              selectDecision: async ({schema,messages}) => {
-                generationInvoked = true;
-                const selection=await observeProviderInvocation('generation',()=>llm.withStructuredOutput<JudgmentDecision>(
-                  schema,{name:'grounded_judgment',method:'jsonSchema',includeRaw:true}).invoke(messages,{signal}),{
-                    model, purpose: 'judgment', route: 'published-documents', messages, evidenceChunkCount: pack.includedEvidence.length,
+        const boundedAgentEnabled = isPublicationBoundedAgentEnabled();
+        if (boundedAgentEnabled) {
+          const { invokeScopedRetrievalAgent } = await import('@/lib/rag/agents/scoped-retrieval-agent');
+          const agentResult = await invokeGenerationWithDeadline({
+            modelKey: `answer:${model}`,
+            timeoutMs: RAG_GENERATION_EXECUTION_BUDGET_MS,
+            signal,
+            invoke: async agentSignal => {
+              generationInvoked = true;
+              const llm = createLLM(model, {
+                requestTimeoutMs: RAG_GENERATION_EXECUTION_BUDGET_MS,
+                requestSignal: agentSignal,
+                maxTokens: maxOutputTokens,
+              });
+              return invokeScopedRetrievalAgent({
+                model: llm,
+                question: input.question,
+                contextPack: pack,
+                scope,
+                traceId: `publication-${requestId}`,
+                signal: agentSignal,
+                retrieval: {
+                  maxSearches: 2,
+                  decisionMode: process.env.RAG_AGENTIC_DECISION_MODE?.trim().toLowerCase() === 'native-tools'
+                    ? 'native-tools'
+                    : 'structured',
+                  maxContextTokens: contextTokenBudget,
+                  maxEvidence: Math.min(40, Math.max(pack.includedEvidence.length, topK * 3)),
+                  search: async ({ query: followUpQuery, signal: followUpSignal }) => {
+                    const followUp = await searchPublishedDocumentsForAnswer({
+                      query: followUpQuery,
+                      strategy: active?.retrieval.strategy ?? 'hybrid',
+                      topK,
+                      scope,
+                      signal: followUpSignal,
+                      knowledgeConfig,
+                      security: securityContext,
+                      ...(input.metadataFilter === undefined ? {} : { metadataFilter: input.metadataFilter }),
+                    });
+                    if (followUp.result.diagnostics.viewDigest !== viewDigest) {
+                      throw new RequestValidationError('PUBLICATION_VIEW_CHANGED', '知识库版本已更新，请重试。', 409);
+                    }
+                    return followUp.result.evidence;
+                  },
+                },
+              });
+            },
+          });
+          pack = agentResult.contextPack;
+          answer = agentResult.answer;
+          if (!answer.trim()) throw new Error('Published bounded agent returned no text.');
+          agentSummary = {
+            runtime: agentResult.runtime,
+            retrievalMode: 'bounded',
+            searchCallCount: agentResult.searchCallCount,
+            searchStopReason: agentResult.searchStopReason,
+            toolCallCount: agentResult.toolCallCount,
+            ...(agentResult.decisionMode ? { decisionMode: agentResult.decisionMode } : {}),
+            ...(agentResult.answerDisposition ? { answerDisposition: agentResult.answerDisposition } : {}),
+            diagnostics: agentResult.diagnostics,
+          };
+          llmTime = Date.now() - generationStarted;
+        } else {
+          const messages = createMilvusAnswerMessages({ question: input.question, context: pack.context, evidence: pack.includedEvidence });
+          const result = await invokeGenerationWithDeadline({ modelKey: `answer:${model}`,
+            timeoutMs: RAG_GENERATION_EXECUTION_BUDGET_MS, signal,
+            invoke: async signal => {
+              const llm = createLLM(model, { requestTimeoutMs: RAG_GENERATION_EXECUTION_BUDGET_MS,
+                requestSignal: signal, maxTokens: maxOutputTokens });
+              return resolveGroundedJudgmentAnswer({question:input.question,evidence:pack.includedEvidence,
+                selectDecision: async ({schema,messages}) => {
+                  generationInvoked = true;
+                  const selection=await observeProviderInvocation('generation',()=>llm.withStructuredOutput<JudgmentDecision>(
+                    schema,{name:'grounded_judgment',method:'jsonSchema',includeRaw:true}).invoke(messages,{signal}),{
+                      model, purpose: 'judgment', route: 'published-documents', messages, evidenceChunkCount: pack.includedEvidence.length,
+                    });
+                  assertCompleteAnswer(selection.raw);return selection.parsed;
+                },
+                generateAnswer:async()=>{
+                  generationInvoked = true;
+                  const canLiveStream = isAskAnswerStreamingEnabled() && !strictEvidenceEnabled && typeof llm.stream === 'function';
+                  const generated = await observeProviderInvocation('generation', () =>
+                    canLiveStream
+                      ? streamAnswerMessage({
+                          signal,
+                          onDelta: chunk => {
+                            liveDraftStreamed = true;
+                            emitAskAnswerDelta(chunk);
+                          },
+                          stream: requestSignal => llm.stream(messages, { signal: requestSignal }),
+                        })
+                      : llm.invoke(messages, { signal }), {
+                    model, purpose: 'answer', route: 'published-documents', messages, evidenceChunkCount: pack.includedEvidence.length, streaming: canLiveStream,
                   });
-                assertCompleteAnswer(selection.raw);return selection.parsed;
-              },
-              generateAnswer:async()=>{
-                generationInvoked = true;
-                const generated=await observeProviderInvocation('generation',()=>llm.invoke(messages,{signal}),{
-                  model, purpose: 'answer', route: 'published-documents', messages, evidenceChunkCount: pack.includedEvidence.length,
-                });
-                assertCompleteAnswer(generated);return answerText(generated);
-              }});
-          } });
-        assertCompleteAnswer(result);
-        answer = answerText(result);
-        if (!answer.trim()) throw new Error('Published answer model returned no text.');
-        llmTime = Date.now() - generationStarted;
+                  assertCompleteAnswer(generated);return answerText(generated);
+                }});
+            } });
+          assertCompleteAnswer(result);
+          answer = answerText(result);
+          if (!answer.trim()) throw new Error('Published answer model returned no text.');
+          llmTime = Date.now() - generationStarted;
+        }
       }
       assertGroundedAnswerPresentation(answer, pack.includedEvidence.length);
       throwIfRagRequestAborted(request.signal);
@@ -169,7 +249,7 @@ export async function executePublishedAsk(request: NextRequest, prepared: Prepar
           ? retrieval.corpus.issueCitations(citationInput) : issuePublishedAnswerCitations(citationInput));
       };
       const initialCitations = await issueCitationsForAnswer(answer);
-      const strictEvidenceEnabled = active?.answer.strictEvidence === true;
+      const initialAnswerBeforeStrict = answer;
       const partialAnswerPolicy = active?.answer.partialAnswerPolicy ?? 'allow';
       const strictResolution = await resolveStrictEvidenceWithSingleRepair({
         question: input.question,
@@ -219,7 +299,9 @@ export async function executePublishedAsk(request: NextRequest, prepared: Prepar
       });
       answer = strictResolution.answer;
       const citations = strictResolution.citations;
-      const validation = strictResolution.validation;
+      const validation = liveDraftStreamed && answer !== initialAnswerBeforeStrict
+        ? { ...strictResolution.validation, shouldRetractDraft: true }
+        : strictResolution.validation;
       await observeAskStage('validation', assertCurrent);
       throwIfRagRequestAborted(request.signal);
       const traceId = `publication-${requestId}`;
@@ -231,6 +313,7 @@ export async function executePublishedAsk(request: NextRequest, prepared: Prepar
         modelUsage: { llm: generationInvoked, embedding: 'corpus' in retrieval
           ? retrieved.diagnostics.embeddingExecuted === true : pack.includedEvidence.length > 0 },
         evidence: pack.includedEvidence, citations, validation,
+        ...(agentSummary ? { agent: agentSummary } : {}),
         laneExecutions: retrieved.diagnostics.rerank?.status === 'completed' ? [{ laneId: 'document-search', retriever: 'published-documents',
           status: 'completed', retrievedEvidenceIds: retrieved.diagnostics.rerank.beforeEvidenceIds,
           reranking: { beforeEvidenceIds: retrieved.diagnostics.rerank.beforeEvidenceIds, afterEvidenceIds: retrieved.diagnostics.rerank.afterEvidenceIds } }] : [],

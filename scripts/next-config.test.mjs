@@ -124,6 +124,7 @@ test('provider packages remain native runtime dependencies in every deployment m
     'pdf-parse', '@llamaindex/liteparse', '@napi-rs/canvas', 'pdfjs-dist', 'canvas',
     'langchain', '@langchain/core', '@langchain/langgraph', '@langchain/ollama',
     '@langchain/openai', '@langchain/textsplitters', '@zilliz/milvus2-sdk-node',
+    '@opentelemetry/sdk-node', '@opentelemetry/exporter-trace-otlp-http',
   ];
   for (const env of [{}, { STATIC_EXPORT: 'true' }, { RAG_BASE_PATH: '/rag-system' }]) {
     const config = loadConfig(env);
@@ -154,7 +155,6 @@ test('startup optimization preserves native runtime assets without adding broad 
     '/*': ['db/postgres/migrations/*.sql'],
     '/api/ask': [
       'node_modules/.pnpm/sharp@*/node_modules/sharp/build/Release/*.dll',
-      'node_modules/.pnpm/onnxruntime-node@*/node_modules/onnxruntime-node/bin/napi-v3/win32/**/*',
     ],
   });
 });

@@ -44,91 +44,24 @@ import {
   resolveAnswerProcessing,
   type AnswerProcessingDetails,
 } from '@/lib/rag/answer-processing';
-const ASK_SLOW_HINT_MS = 8_000;
-const ANSWER_DRAFT_RENDER_MS = 40;
-
-interface AnswerDraft {
-  controller: AbortController;
-  signal: AbortSignal;
-  historyRevision: number;
-  partition: string;
-  text: string;
-  timer: number | null;
-}
-
-interface Message extends ConversationMessage {
-  retryStatus?: 'failed' | 'retrying';
-}
+import {
+  ASK_SLOW_HINT_MS,
+  ANSWER_DRAFT_RENDER_MS,
+  appendCompletedTurn,
+  isCanonicalCreateAgentQueryAnalysis,
+  safeAnswerString,
+  type AnswerDraft,
+  type ConversationHistoryMessage,
+  type Message,
+  type ModelWarmupIdentity,
+} from '@/components/home/home-message-utils';
+import { useHomeToasts } from '@/components/home/use-home-toasts';
+import { useLiveContextBadge } from '@/components/home/use-live-context-badge';
 
 type AgenticPanelProps = ComponentProps<typeof AgenticWorkflowPanelComponent>;
 type AdaptivePanelProps = ComponentProps<typeof AdaptiveEntityWorkflowPanelComponent>;
 type SuggestionsProps = ComponentProps<typeof SuggestedQuestionsComponent>;
 type TraceViewerProps = ComponentProps<typeof LangSmithTraceViewerComponent>;
-type ModelWarmupIdentity = Readonly<{
-  provider: string | undefined; model: string; embeddingModel: string; attempt: number;
-}>;
-
-type ConversationHistoryMessage = { role: 'user' | 'assistant'; content: string };
-
-function appendCompletedTurn(
-  history: ConversationHistoryMessage[], question: string, answer: string
-): ConversationHistoryMessage[] {
-  // Keep whole turns: truncation could change meaning or leave a misleading answer.
-  if (!question.trim() || !answer.trim() || question.length > 1000 || answer.length > 1000) return [];
-  const next: ConversationHistoryMessage[] = [...history, { role: 'user', content: question }, { role: 'assistant', content: answer }];
-  while (next.length > 8 || next.reduce((sum, item) => sum + item.content.length, 0) > 6000) next.splice(0, 2);
-  return next;
-}
-
-interface Toast {
-  id: string;
-  message: string;
-  type: 'success' | 'error' | 'warning' | 'info';
-}
-
-interface CanonicalCreateAgentQueryAnalysis extends ChatQueryAnalysis {
-  analysisMode: 'canonical-create-agent';
-}
-
-function isCanonicalCreateAgentQueryAnalysis(
-  value: unknown
-): value is CanonicalCreateAgentQueryAnalysis {
-  return Boolean(
-    value
-    && typeof value === 'object'
-    && (value as Record<string, unknown>).analysisMode === 'canonical-create-agent'
-  );
-}
-
-/**
- * 安全提取 API 响应中的回答内容为字符串
- * 防止 LangChain 对象被传递给 React 组件
- */
-function safeAnswerString(answer: unknown): string {
-  if (typeof answer === 'string') {
-    return answer;
-  }
-  if (answer == null) {
-    return '';
-  }
-  // LangChain AIMessage 对象有 content 属性
-  if (typeof answer === 'object' && 'content' in answer) {
-    const content = answer.content;
-    if (typeof content === 'string') {
-      return content;
-    }
-    if (Array.isArray(content)) {
-      return content.map(item => 
-        typeof item === 'string' ? item : (item?.text || '')
-      ).join('');
-    }
-  }
-  try {
-    return JSON.stringify(answer);
-  } catch {
-    return String(answer);
-  }
-}
 
 export default function HomePage() {
   const [messages, setMessages] = useState<Message[]>([]);
@@ -158,7 +91,7 @@ export default function HomePage() {
   const [showVectorization, setShowVectorization] = useState(false);
   const [queryProcessingStatus, setQueryProcessingStatus] = useState('');
   const [showQueryProcessing, setShowQueryProcessing] = useState(false);
-  const [toasts, setToasts] = useState<Toast[]>([]);
+  const { toasts, showToast } = useHomeToasts();
   const [radarChartData, setRadarChartData] = useState<ComponentProps<typeof QueryAnalysis>['radarChartData']>(null);
   const [currentQuery, setCurrentQuery] = useState('');
   const [, setCurrentConversationId] = useState<string | null>(null);
@@ -227,59 +160,10 @@ export default function HomePage() {
   const currentAskSessionId = 'demo-session';
   const currentLiveContextSessionId = `ask-live-${currentAskSessionId}`;
   const currentContextDissectHref = `/context-management?mode=dissector&sessionId=${encodeURIComponent(currentLiveContextSessionId)}`;
-  const [liveContextBadge, setLiveContextBadge] = useState<{
-    totalTokens: number;
-    cacheHitRatio: number;
-    requestCount: number;
-    prefixDriftCount: number;
-  } | null>(null);
-
-  const liveContextRequestRef = useRef<AbortController | null>(null);
-  const liveContextUnavailableRef = useRef(false);
-
-  const refreshLiveContextBadge = useCallback(() => {
-    if (publicationModeRef.current || liveContextUnavailableRef.current) return;
-    liveContextRequestRef.current?.abort();
-    const controller = new AbortController();
-    liveContextRequestRef.current = controller;
-    void Promise.resolve()
-      .then(async () => {
-        const res = await fetch(
-          `/rag-api/context-management/compression?action=session-dissection&sessionId=${encodeURIComponent(currentLiveContextSessionId)}`,
-          { cache: 'no-store', signal: controller.signal }
-        );
-        if (res.status === 410 || res.status === 404) {
-          liveContextUnavailableRef.current = true;
-          return;
-        }
-        if (!res.ok || controller.signal.aborted) return;
-        const json = await res.json();
-        if (!controller.signal.aborted && json.success && json.dissection) {
-          setLiveContextBadge({
-            totalTokens: json.dissection.totalTokensConsumed ?? 0,
-            cacheHitRatio: json.dissection.cumulativeCacheHitRatio ?? 0,
-            requestCount: json.askMeta?.requestCount ?? json.dissection.turnTimeline?.length ?? 0,
-            prefixDriftCount: json.askMeta?.prefixDriftCount ?? 0,
-          });
-        }
-      })
-      .catch(() => {})
-      .finally(() => {
-        if (liveContextRequestRef.current === controller) {
-          liveContextRequestRef.current = null;
-        }
-      });
-  }, [currentLiveContextSessionId]);
-
-  useEffect(() => {
-    if (!runtimeStatusLoaded || publicationMode) return;
-    refreshLiveContextBadge();
-  }, [publicationMode, refreshLiveContextBadge, runtimeStatusLoaded]);
-
-  useEffect(() => () => {
-    liveContextRequestRef.current?.abort();
-    liveContextRequestRef.current = null;
-  }, []);
+  const { liveContextBadge, refreshLiveContextBadge } = useLiveContextBadge({
+    sessionId: currentLiveContextSessionId,
+    enabled: runtimeStatusLoaded && !publicationMode,
+  });
 
   const askAbortControllerRef = useRef<AbortController | null>(null);
   const conversationHistoryRef = useRef<ConversationHistoryMessage[]>([]);
@@ -783,14 +667,6 @@ export default function HomePage() {
     showToast(`已应用模型：${data.config.llm.model}；向量模型：${data.config.embedding.model}`, 'success');
   };
 
-  // Toast 通知
-  const showToast = useCallback((message: string, type: Toast['type'] = 'info') => {
-    const id = Date.now().toString();
-    setToasts(prev => [...prev, { id, message, type }]);
-    setTimeout(() => {
-      setToasts(prev => prev.filter(t => t.id !== id));
-    }, 5000);
-  }, []);
 
   // 高亮匹配文本
   const highlightMatchingText = (content: string, query: string) => {

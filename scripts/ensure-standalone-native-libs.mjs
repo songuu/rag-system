@@ -5,9 +5,10 @@ import { fileURLToPath } from 'node:url';
 const scriptDirectory = dirname(fileURLToPath(import.meta.url));
 const projectRoot = resolve(scriptDirectory, '..');
 
-// GitHub Pages has no standalone server, and the Windows development build
-// does not need Linux shared objects. Linux server builds must carry the
-// runtime library loaded by onnxruntime_binding.node at request time.
+// GitHub Pages has no standalone server, and Windows builds do not need Linux
+// shared objects. Since @xenova/transformers + onnxruntime-node were replaced
+// by the pure-TS local tokenizer, this script only copies ONNX shared objects
+// if an optional onnxruntime-node package is still present in node_modules.
 if (process.env.STATIC_EXPORT === 'true' || process.platform !== 'linux') {
   console.log('standalone native libraries: not applicable');
   process.exit(0);
@@ -18,13 +19,16 @@ const directPackageJson = resolve(projectNodeModules, 'onnxruntime-node', 'packa
 const pnpmStore = resolve(projectNodeModules, '.pnpm');
 const packageJson = existsSync(directPackageJson)
   ? directPackageJson
-  : readdirSync(pnpmStore)
-    .filter(entry => entry.startsWith('onnxruntime-node@'))
-    .map(entry => resolve(pnpmStore, entry, 'node_modules', 'onnxruntime-node', 'package.json'))
-    .find(existsSync);
+  : existsSync(pnpmStore)
+    ? readdirSync(pnpmStore)
+      .filter(entry => entry.startsWith('onnxruntime-node@'))
+      .map(entry => resolve(pnpmStore, entry, 'node_modules', 'onnxruntime-node', 'package.json'))
+      .find(existsSync)
+    : undefined;
 
 if (!packageJson) {
-  throw new Error('onnxruntime-node is missing from node_modules.');
+  console.log('standalone native libraries: onnxruntime-node not installed; nothing to copy');
+  process.exit(0);
 }
 
 const packageRoot = dirname(realpathSync(packageJson));
@@ -51,9 +55,8 @@ const targetDirectory = join(
 );
 
 if (!existsSync(nativeDirectory) || !existsSync(targetDirectory)) {
-  throw new Error(
-    `Unable to locate onnxruntime native directories (source=${nativeDirectory}, target=${targetDirectory}).`
-  );
+  console.log('standalone native libraries: onnxruntime not traced into standalone; skipping');
+  process.exit(0);
 }
 
 const sharedLibraries = readdirSync(nativeDirectory)

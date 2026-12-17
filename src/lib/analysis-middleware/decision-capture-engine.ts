@@ -4,7 +4,7 @@
  * 劫持 BPE 的 merge 循环，记录每次合并决策
  */
 
-import { AutoTokenizer } from '@xenova/transformers';
+import { AutoTokenizer } from '../rag/local-tokenizer';
 import type {
   TokenDecisionMetadata,
   PathLogic,

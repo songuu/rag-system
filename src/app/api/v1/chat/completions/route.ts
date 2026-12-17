@@ -1,7 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import { NextRequest } from 'next/server';
 import { ChatCompletionInputError, createChatCompletion, parseChatCompletionRequest } from '@/lib/openai-compatible/chat-contract';
-import { createFinalChatCompletionStream } from '@/lib/openai-compatible/chat-stream';
+import { createFinalChatCompletionStream, createLiveChatCompletionStream } from '@/lib/openai-compatible/chat-stream';
+import { isOpenAiCompatLiveStreamingEnabled } from '@/lib/rag/core/streaming-policy';
 import { RagSecurityError, resolveRagSecurityContext } from '@/lib/security/request-context';
 import { REQUEST_LIMITS, readJsonObjectWithLimit, RequestValidationError } from '@/lib/security/request-validation';
 
@@ -25,12 +26,14 @@ export async function POST(request: Request) {
 
     // Re-enter the canonical Ask boundary so revocation and scope are checked
     // again immediately before execution. Never forward cookies or tuning input.
+    const liveStreaming = stream && isOpenAiCompatLiveStreamingEnabled();
     const { POST: ask } = await import('@/app/api/ask/route');
     const nativeRequest = new NextRequest(new URL('/api/ask', request.url), {
       method: 'POST', signal: request.signal,
       headers: {
         authorization: request.headers.get('authorization')!,
-        'content-type': 'application/json', accept: 'application/json',
+        'content-type': 'application/json',
+        accept: liveStreaming ? 'text/event-stream' : 'application/json',
         'x-request-id': requestId,
         'x-rag-workspace-id': security.tenantId, 'x-rag-corpus-id': security.corpusId,
       },
@@ -39,6 +42,26 @@ export async function POST(request: Request) {
     const native = await ask(nativeRequest);
     if (request.signal.aborted) return failure(499, requestId);
     if (!native.ok) return failure(native.status, requestId, native.headers.get('retry-after'));
+    if (liveStreaming && native.body && native.headers.get('content-type')?.includes('text/event-stream')) {
+      const liveBody = createLiveChatCompletionStream(requestId, native.body, {
+        signal: request.signal,
+        onBeforeFinish: async () => {
+          try {
+            const delivery = await resolveRagSecurityContext(request, { capability: 'query', requestIdFactory: () => requestId });
+            return delivery.accessMode === 'oidc'
+              && process.env.RAG_UNIFIED_PUBLICATION_MODE?.trim().toLowerCase() === 'active'
+              && delivery.tenantId === security.tenantId
+              && delivery.corpusId === security.corpusId
+              && delivery.actorId === security.actorId;
+          } catch {
+            return false;
+          }
+        },
+      });
+      return new Response(liveBody, {
+        headers: { 'content-type': 'text/event-stream; charset=utf-8', 'cache-control': 'no-store', 'x-accel-buffering': 'no', 'x-request-id': requestId },
+      });
+    }
     const result: unknown = await native.json();
     if (!result || typeof result !== 'object' || !('success' in result) || result.success !== true
       || !('answer' in result) || typeof result.answer !== 'string' || !result.answer.trim()) {

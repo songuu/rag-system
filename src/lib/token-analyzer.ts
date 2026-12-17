@@ -3,7 +3,7 @@
  * 提供向量加权、密度分析等功能
  */
 
-import { AutoTokenizer } from '@xenova/transformers';
+import { AutoTokenizer } from './rag/local-tokenizer';
 
 type LoadedTokenizer = Awaited<ReturnType<typeof AutoTokenizer.from_pretrained>>;
 
@@ -138,7 +138,7 @@ export class VectorWeightAnalyzer {
       const embedding: number[] = [];
       let semanticUniqueness = 0;
 
-      // 使用估算方法（@xenova/transformers 的向量提取比较复杂）
+      // 使用基于词元特征的启发式估算（无需加载外部 ONNX 模型）
       // 基于 tokenId 和 token 特征进行估算
         vectorMagnitude = this.estimateMagnitude(token, tokenId);
         semanticUniqueness = this.calculateSemanticUniqueness(token, tokenId);

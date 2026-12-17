@@ -39,7 +39,7 @@ export interface GenerationDocument extends ElasticsearchLexicalDocument { publi
 type Request = Record<string, unknown>;
 type Options = { signal?: AbortSignal };
 type SearchPort = { search(input: Request, options?: Options): Promise<unknown> };
-type BulkPort = { bulk(input: Request, options?: Options): Promise<unknown> };
+type BulkPort = { bulk(input: { operations: Request[]; refresh?: boolean }, options?: Options): Promise<unknown> };
 type DeletePort = { deleteByQuery(input: Request, options?: Options): Promise<unknown> };
 type RefreshSearchPort = SearchPort & {
   indices: { refresh(input: { index: string }): Promise<unknown> };

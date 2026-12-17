@@ -238,7 +238,7 @@ export function createCorpusElasticsearchProviderPort(input:Options<Elasticsearc
         }else if(command.kind==='insert'){
           // Passing the pre-encoded NDJSON body avoids a second serializer whose
           // size or index metadata could differ from the journalled measurement.
-          const result=await options.client.bulk({body:request as string},transport);
+          const result=await options.client.bulk({body:request as string} as unknown as estypes.BulkRequest,transport);
           if(result.errors!==false||!Array.isArray(result.items)||result.items.length!==command.rows.length)throw invalid();
           for(let index=0;index<result.items.length;index++){const item=result.items[index].create;
             if(!item||item.status!==201||item._index!==b.reservedName||item._id!==command.rows[index].logicalChunkId||item.error)throw invalid();}

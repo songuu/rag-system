@@ -22,7 +22,7 @@ test('graph:import starts from the locked tsx runtime and documents dry-run defa
   const root = path.resolve(import.meta.dirname, '..');
   const packageJson = JSON.parse(readFileSync(path.join(root, 'package.json'), 'utf8'));
   assert.equal(packageJson.scripts['graph:import'], 'tsx scripts/import-mirofish-artifacts.ts');
-  assert.equal(packageJson.devDependencies.tsx, '4.20.5');
+  assert.equal(packageJson.devDependencies.tsx, '4.23.16');
   const result = spawnSync(process.execPath, [
     path.join(root, 'node_modules', 'tsx', 'dist', 'cli.mjs'),
     path.join(root, 'scripts', 'import-mirofish-artifacts.ts'),

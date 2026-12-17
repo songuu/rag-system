@@ -9,14 +9,14 @@ export const standaloneRuntimeDependencies = [
   '@langchain/core/runnables', '@langchain/core/tracers/tracer_langchain',
   '@langchain/ollama', '@langchain/openai', '@langchain/langgraph', '@langchain/langgraph/prebuilt',
   '@langchain/textsplitters', 'langchain',
-  '@zilliz/milvus2-sdk-node', '@xenova/transformers',
+  '@zilliz/milvus2-sdk-node',
 ];
 
 // This package's CJS export is incorrectly declared inside type:module.
 // Workers import the adjacent ESM distribution directly instead.
 export const standaloneEsmRuntimeDependencies = ['@lingo-reader/mobi-parser'];
 export function resolveStandaloneEsmEntry(requireProject, dependency) {
-  return requireProject.resolve(dependency).replace(/\.js$/, '.mjs');
+  return requireProject.resolve(dependency).replace(/\.c?js$/, '.mjs');
 }
 
 function within(root, file) {

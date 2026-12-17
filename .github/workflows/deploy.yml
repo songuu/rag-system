@@ -119,7 +119,7 @@ jobs:
           archive="${RUNNER_TEMP}/rag-system-${GITHUB_SHA}.tgz"
           entries="${RUNNER_TEMP}/rag-system-${GITHUB_SHA}.entries"
           docker run --rm --entrypoint sh "${IMAGE}" \
-            -c 'tar --format=gnu --hard-dereference -C /app --owner=0 --group=0 --numeric-owner -czf - server.js .next public node_modules db/postgres scripts/migrate-postgres.mjs scripts/backfill-local-postgres.mjs scripts/verify-postgres-runtime.mjs' > "${archive}"
+            -c 'tar --format=gnu --hard-dereference -C /app --owner=0 --group=0 --numeric-owner -czf - server.js .next public node_modules graph-control-worker.cjs elasticsearch-index-worker.cjs ingestion-worker.cjs db/postgres scripts/migrate-postgres.mjs scripts/backfill-local-postgres.mjs scripts/verify-postgres-runtime.mjs' > "${archive}"
           requirements="$(python3 deploy/songuu/extract-release-artifact.py requirements "${archive}")"
           if [[ ! "${requirements}" =~ ^[0-9]+\ [0-9]+\ [0-9]+\ [0-9]+$ ]]; then
             echo 'Release archive requirements output is invalid.' >&2
@@ -129,7 +129,9 @@ jobs:
           tar -tzf "${archive}" > "${entries}"
           grep -qx 'server.js' "${entries}"
           grep -q '^\.next/static/' "${entries}"
-          grep -q '^node_modules/\.pnpm/onnxruntime-node@1\.14\.0/' "${entries}"
+          grep -qx 'graph-control-worker.cjs' "${entries}"
+          grep -qx 'elasticsearch-index-worker.cjs' "${entries}"
+          grep -qx 'ingestion-worker.cjs' "${entries}"
           grep -qx 'db/postgres/bootstrap.sql' "${entries}"
           grep -Eq '^db/postgres/migrations/.+\.sql$' "${entries}"
           grep -qx 'scripts/migrate-postgres.mjs' "${entries}"

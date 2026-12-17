@@ -1,6 +1,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHash } from 'node:crypto';
 import type { EvalUsageObservation, EvalTokenObservation } from '../eval/usage-metering';
+import { withRagSpan } from '../../telemetry/otel';
 
 type Stage = 'generation' | 'embedding' | 'rerank';
 export type AskStage = Stage | 'auth' | 'route' | 'queue' | 'warmup' | 'retrieval' | 'citation' | 'validation';
@@ -414,7 +415,17 @@ export async function observeAskStage<T>(stage: AskStage, operation: () => Promi
     catch { /* Optional progress reporting must not affect the operation. */ }
   };
   notify('started');
-  try { return await operation(); }
+  try {
+    return await withRagSpan(
+      `rag.ask.${stage}`,
+      {
+        'rag.stage': stage,
+        'rag.route': collector.metadata?.route,
+        'rag.execution_mode': collector.metadata?.executionMode,
+      },
+      operation
+    );
+  }
   finally { if (collector.active) { interval.end = performance.now(); notify('completed'); } }
 }
 

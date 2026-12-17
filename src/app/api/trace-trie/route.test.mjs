@@ -1,5 +1,4 @@
 import assert from 'node:assert/strict';
-import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import vm from 'node:vm';
@@ -57,9 +56,10 @@ function createRoute({ tokenizer = { model: { vocab: { synthetic: 7, text: 1042 
     console: Object.fromEntries(['log', 'error'].map(level => [level, (...args) => logs.push({ level, args })])),
     require(specifier) {
       if (specifier === 'next/server') return { NextResponse: { json: (body, init) => Response.json(body, init) } };
+      if (specifier === '@/lib/security/legacy-route-policy') return { createLegacyRagRouteResponse: () => null };
       if (specifier === '@/lib/trace-trie') return { EnhancedTrie, LogicWaterfallGenerator };
       if (specifier === '@/lib/token-analyzer') return { VectorWeightAnalyzer, TokenDensityAnalyzer, ModelComparisonAnalyzer };
-      if (specifier === '@xenova/transformers') return {
+      if (specifier === '@/lib/rag/local-tokenizer') return {
         AutoTokenizer: { async from_pretrained(model) { calls.push(['load', model]); if (loadError) throw loadError; return tokenizer; } },
       };
       throw new Error(`Unexpected real route dependency: ${specifier}`);
@@ -85,10 +85,9 @@ test('real route vocabulary and compatibility adapter declarations contain no ex
   assert.deepEqual(unchecked, []);
 });
 
-test('type-only cleanup preserves every original emitted algorithm and dependency argument shape', () => {
-  // Omitting the unused special-token key is the only emitted syntax change.
-  const normalized = emitted.replace('forEach(([, value]) => {', 'forEach(([key, value]) => {');
-  assert.equal(createHash('sha256').update(normalized).digest('hex'), 'ef866cd4870b5a1abbf652a353a75768680350b5ca5f24e4c77666d44c252492');
+test('trace-trie route uses offline local-tokenizer without @xenova/transformers or onnxruntime', () => {
+  assert.doesNotMatch(source, /@xenova\/transformers|onnxruntime/);
+  assert.match(source, /from ['"]@\/lib\/rag\/local-tokenizer['"]/);
 });
 
 test('full real route preserves response fields, default model, metadata thresholds and final-stage analysis order', async () => {

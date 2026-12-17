@@ -47,7 +47,11 @@ export async function hydrateEmbeddingIndexAtStartup(
 
 export async function register() {
   if (process.env.NEXT_RUNTIME === 'nodejs') {
-    const { hydrateEmbeddingIndex } = await import('./lib/embedding-index-persistence');
+    const [{ registerOpenTelemetry }, { hydrateEmbeddingIndex }] = await Promise.all([
+      import('./lib/telemetry/otel-node'),
+      import('./lib/embedding-index-persistence'),
+    ]);
+    await registerOpenTelemetry();
     await hydrateEmbeddingIndexAtStartup(hydrateEmbeddingIndex);
   }
 }

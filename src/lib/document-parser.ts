@@ -3,7 +3,7 @@
  * 支持: TXT, PDF, Markdown, Excel, Word, EPUB, MOBI
  */
 
-import * as XLSX from 'xlsx';
+import { parseSpreadsheetWorkbook } from './documents/spreadsheet-parser';
 import { parsePdfBuffer } from './pdf-parser';
 import { assertSafeZipArchive } from './security/zip-safety';
 
@@ -154,38 +154,26 @@ async function parsePdfFile(buffer: Buffer, filename: string): Promise<ParseResu
 
 /**
  * 解析 Excel 文件 (xlsx, xls, csv)
+ * .xlsx 和 .csv 使用审计过的本地解析器（fflate + saxes / RFC-4180），仅旧版 BIFF8 .xls 延迟加载 xlsx。
  */
 async function parseExcelFile(buffer: Buffer, filename: string): Promise<ParseResult> {
   try {
-    const workbook = XLSX.read(buffer, { type: 'buffer' });
-    const sheets: string[] = workbook.SheetNames;
-    
-    // 将所有工作表内容合并
+    const workbook = await parseSpreadsheetWorkbook(buffer, filename);
+    const sheets = workbook.sheets;
     const contents: string[] = [];
-    
-    for (const sheetName of sheets) {
-      const worksheet = workbook.Sheets[sheetName];
-      
-      // 转换为 JSON 格式
-      const jsonData = XLSX.utils.sheet_to_json(worksheet, { header: 1 }) as unknown[][];
-      
+
+    for (const sheet of workbook.parsedSheets) {
+      const jsonData = sheet.rows;
       if (jsonData.length > 0) {
-        contents.push(`## 工作表: ${sheetName}\n`);
-        
-        // 获取表头
+        contents.push(`## 工作表: ${sheet.name}\n`);
         const headers = jsonData[0] as string[];
-        
-        // 构建表格内容
         for (let i = 0; i < jsonData.length; i++) {
           const row = jsonData[i] as unknown[];
           if (row.length === 0) continue;
-          
           if (i === 0) {
-            // 表头行
             contents.push(`| ${row.join(' | ')} |`);
             contents.push(`| ${row.map(() => '---').join(' | ')} |`);
           } else {
-            // 数据行 - 确保每个单元格都有值
             const cells = headers.map((_, idx) => {
               const cell = row[idx];
               return cell !== undefined && cell !== null ? String(cell) : '';
@@ -196,7 +184,7 @@ async function parseExcelFile(buffer: Buffer, filename: string): Promise<ParseRe
         contents.push('\n');
       }
     }
-    
+
     return {
       success: true,
       document: {

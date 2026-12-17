@@ -7,7 +7,7 @@ import {
   ModelComparisonAnalyzer,
   type ModelComparison
 } from '@/lib/token-analyzer';
-import { AutoTokenizer } from '@xenova/transformers';
+import { AutoTokenizer } from '@/lib/rag/local-tokenizer';
 
 interface VocabularyToken {
   content: string;
@@ -46,7 +46,7 @@ interface TraceTrieRequest {
 
 /**
  * 从 tokenizer 中提取词汇表
- * @xenova/transformers 的 tokenizer 没有 get_vocab() 方法
+ * 兼容不同 tokenizer 实现的内部词表布局
  * 需要从内部结构中提取
  */
 function extractVocabulary(tokenizer: TokenizerVocabularySource): Map<string, number> {

@@ -23,7 +23,7 @@ import {
   getMilvusInstance,
 } from './milvus-client';
 import { getMilvusConnectionConfig } from './milvus-config';
-import * as XLSX from 'xlsx';
+import { parseSpreadsheetWorkbook } from './documents/spreadsheet-parser';
 import { createEmbedding, getConfigSummary } from './model-config';
 import { getEmbeddingConfigSummary } from './embedding-config';
 import {
@@ -425,15 +425,8 @@ async function deriveDocxSourceBlocks(content: string, html: string): Promise<re
  */
 export async function loadExcelFile(buffer: Buffer, filename: string): Promise<LoadedDocument> {
   try {
-    if (/\.(?:xlsx|xlsm|xltx)$/i.test(filename)) {
-      assertSafeZipArchive(buffer);
-    }
-    // One look-ahead row detects CSV truncation as well as XLSX's !fullref.
-    const workbook = XLSX.read(buffer, { type: 'buffer', sheetRows: 10_001 });
-    const sheets: string[] = workbook.SheetNames;
-    if (sheets.length > 50) {
-      throw new DocumentPreparationError('DOCUMENT_BUDGET_EXCEEDED');
-    }
+    const workbook = await parseSpreadsheetWorkbook(buffer, filename);
+    const sheets: string[] = workbook.sheets;
     
     // 将所有工作表内容合并
     const contents: string[] = [];
@@ -451,17 +444,9 @@ export async function loadExcelFile(buffer: Buffer, filename: string): Promise<L
     let totalCells = 0;
     let totalCharacters = 0;
     
-    for (const sheetName of sheets) {
-      const worksheet = workbook.Sheets[sheetName];
-      const rangeText = worksheet['!fullref'] ?? worksheet['!ref'];
-      if (rangeText) {
-        const range = XLSX.utils.decode_range(rangeText);
-        const rows = range.e.r - range.s.r + 1, columns = range.e.c - range.s.c + 1;
-        if (range.e.r >= 10_000 || rows * columns > 250_000 - totalCells) throw new DocumentPreparationError('DOCUMENT_BUDGET_EXCEEDED');
-      }
-      
-      // 转换为 JSON 格式
-      const jsonData = XLSX.utils.sheet_to_json(worksheet, { header: 1 }) as unknown[][];
+    for (const parsedSheet of workbook.parsedSheets) {
+      const sheetName = parsedSheet.name;
+      const jsonData = parsedSheet.rows;
       
       if (jsonData.length > 0) {
         append(`## 工作表: ${sheetName}\n`, { blockType: 'title', headingPath: [sheetName] });

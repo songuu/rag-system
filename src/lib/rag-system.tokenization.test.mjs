@@ -8,7 +8,7 @@ const ragUrl = new URL('./rag-system.ts', import.meta.url).href;
 const selfRagUrl = new URL('../app/api/self-rag/route.ts', import.meta.url).href;
 const stub = source => `data:text/javascript,${encodeURIComponent(source)}`;
 const mocks = {
-  '@xenova/transformers': `export const AutoTokenizer = {
+  './rag/local-tokenizer': `export const AutoTokenizer = {
     async from_pretrained() {
       const fixture = globalThis.__ragTokenizationFixture;
       fixture.tokenizerLoads++;
@@ -41,12 +41,18 @@ const routeMocks = {
   '@/lib/rag-instance': `export async function getRagSystem() {
     return globalThis.__ragTokenizationFixture.system;
   }`,
-  '@/lib/model-config': `export function createModelRequestTimeoutFetch() {
+  '@/lib/embedding-config': 'export function getEmbeddingConfigSummary() { return { model: "fixture-embedding" }; }',
+  '@/lib/embedding-index-persistence': 'export async function hydrateEmbeddingIndex() {}',
+  '@/lib/milvus-client': 'export function getMilvusInstance() { throw new Error("milvus disabled in fixture"); }',
+  '@/lib/milvus-config': 'export function getMilvusConnectionConfig() { return { address: "", defaultCollection: "", defaultDimension: 2 }; }',
+  '@/lib/vectorization-utils': 'export async function generateQueryEmbedding() { return [1, 0]; }',
+  '@/lib/model-config': `export function getConfigSummary() { return { llmModel: 'fixture-llm' }; }
+  export function createModelRequestTimeoutFetch() {
     return async (_url, request) => {
       const prompt = JSON.parse(request.body).prompt;
       let response;
       if (prompt.includes('"needRetrieval"')) response = JSON.stringify({ needRetrieval: true, confidence: 0.9 });
-      else if (prompt.includes('"isRelevant"')) response = JSON.stringify({ isRelevant: true, relevanceScore: 0.9 });
+      else if (prompt.includes('"isRelevant"')) response = JSON.stringify([{ index: 0, isRelevant: true, relevanceScore: 0.9, reasoning: 'relevant' }]);
       else if (prompt.includes('"overallSupport"')) response = JSON.stringify({ overallSupport: 0.9, segments: [] });
       else if (prompt.includes('"usefulnessScore"')) response = JSON.stringify({ isUseful: true, usefulnessScore: 0.9 });
       else response = '契丹人在历史上分布于东北亚。';
@@ -57,10 +63,11 @@ const routeMocks = {
 
 registerHooks({
   resolve(specifier, context, nextResolve) {
-    if (context.parentURL === ragUrl && Object.hasOwn(mocks, specifier)) {
+    const parent = context.parentURL?.toLowerCase();
+    if (parent === ragUrl.toLowerCase() && Object.hasOwn(mocks, specifier)) {
       return { shortCircuit: true, url: stub(mocks[specifier]) };
     }
-    if (context.parentURL === selfRagUrl && Object.hasOwn(routeMocks, specifier)) {
+    if (parent === selfRagUrl.toLowerCase() && Object.hasOwn(routeMocks, specifier)) {
       return { shortCircuit: true, url: stub(routeMocks[specifier]) };
     }
     if (specifier === 'next/server') return nextResolve('next/server.js', context);

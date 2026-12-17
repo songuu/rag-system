@@ -8,6 +8,7 @@ import { getUnifiedPublicationWriteBlock } from '@/lib/security/unified-publicat
 import { warmOllamaEmbeddingModel } from '@/lib/ollama-readiness';
 import { executeAskRequest } from '../../../lib/rag/core/request-execution';
 import { observeAskStage, withAskAnswerStreamingEnabled } from '../../../lib/rag/core/provider-usage-observer';
+import { isLiveTokenStreamingEnabled } from '../../../lib/rag/core/streaming-policy';
 import { createAskRetrievalRecordLifecycle } from '@/lib/documents/retrieval-record-execution-context';
 import { classifyCapacityHttpError } from '@/lib/usage/budget-reservation';
 import { QuotaStoreError } from '@/lib/usage/quota-store';
@@ -137,10 +138,13 @@ async function executeAsk(request: NextRequest, requestId: string) {
     } : prepared;
     // Keep provider SDKs and the RAG barrel out of direct-request startup.
     const executeLegacy = async () => (await import('./runtime')).executePreparedAsk(request, ragPrepared);
+    const executePublished = async () => (await import('./publication-runtime')).executePublishedAsk(request, ragPrepared);
     const allowAnswerDraft = !unifiedPublication && executionMode === 'sync' && storageBackend === 'milvus'
       && !knowledgeQuestion && !prepared.input.useAgenticRAG && !prepared.input.useAdaptiveEntityRAG;
+    const allowPublishedLiveStream = unifiedPublication && executionMode === 'sync'
+      && !knowledgeQuestion && isLiveTokenStreamingEnabled();
     const result = unifiedPublication
-      ? await (await import('./publication-runtime')).executePublishedAsk(request, ragPrepared)
+      ? (allowPublishedLiveStream ? await withAskAnswerStreamingEnabled(executePublished) : await executePublished())
       : allowAnswerDraft ? await withAskAnswerStreamingEnabled(executeLegacy) : await executeLegacy();
     // Preserve the executor's redacted terminal diagnostics on cancellation.
     if (!result.ok) return result;

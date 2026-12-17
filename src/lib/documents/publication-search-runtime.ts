@@ -76,15 +76,42 @@ function createReaderClients(config: ReaderConfig, ca?: string) {
   } };
 }
 
+const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '[::1]']);
+const SAFE_HOSTNAME_PATTERN = /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*|\[[0-9a-f:]+\])$/i;
+
+function parseAllowedPublicationHosts(raw: string | undefined): Set<string> | null {
+  const trimmed = raw?.trim();
+  if (!trimmed) return null;
+  const hosts = new Set<string>();
+  for (const part of trimmed.split(',')) {
+    const candidate = part.trim().toLowerCase();
+    if (!candidate || candidate.includes('*') || !SAFE_HOSTNAME_PATTERN.test(candidate)) {
+      throw new PublicationSearchUnavailableError(new Error('Invalid RAG_PUBLICATION_ALLOWED_HOSTS entry.'));
+    }
+    hosts.add(candidate);
+  }
+  return hosts.size > 0 ? hosts : null;
+}
+
+function isAllowedPublicationHost(host: string, allowlist: Set<string> | null): boolean {
+  const normalized = host.toLowerCase();
+  if (LOOPBACK_HOSTS.has(normalized)) return true;
+  return allowlist !== null && allowlist.has(normalized);
+}
+
 /** Private readers use application credentials only; no administrative client
  * or caller-supplied backend object crosses the request boundary. Administrators
- * and the trusted publisher own the deployment and its immutable generations. */
+ * and the trusted publisher own the deployment and its immutable generations.
+ * By default only loopback endpoints are accepted; cloud/container deployments
+ * must opt in via explicit hostnames in RAG_PUBLICATION_ALLOWED_HOSTS while
+ * retaining mandatory HTTPS + TLS CA/fingerprint validation. */
 export function resolvePublicationReaderConfig(env: NodeJS.ProcessEnv = process.env): ReaderConfig {
   const invalid = () => new PublicationSearchUnavailableError(new Error('Invalid publication reader configuration.'));
+  const allowlist = parseAllowedPublicationHosts(env.RAG_PUBLICATION_ALLOWED_HOSTS);
   let node: URL;
   try { node = new URL(env.ELASTICSEARCH_URL ?? ''); } catch { throw invalid(); }
   if (node.protocol !== 'https:' || node.username || node.password || node.search || node.hash
-    || !['', '/'].includes(node.pathname) || !['127.0.0.1', 'localhost', '[::1]'].includes(node.hostname)) throw invalid();
+    || !['', '/'].includes(node.pathname) || !isAllowedPublicationHost(node.hostname, allowlist)) throw invalid();
   if (node.hostname === 'localhost') node.hostname = '127.0.0.1';
   const username = env.ELASTICSEARCH_USERNAME?.trim() ?? '';
   const password = env.ELASTICSEARCH_PASSWORD ?? '';
@@ -92,18 +119,26 @@ export function resolvePublicationReaderConfig(env: NodeJS.ProcessEnv = process.
   const caFingerprint = env.ELASTICSEARCH_CA_FINGERPRINT?.replaceAll(':', '').toLowerCase();
   if (!username || ['elastic', 'pub_writer', 'pub_sealer'].includes(username) || !password
     || (!caPath && !/^[a-f0-9]{64}$/.test(caFingerprint ?? '')) || env.ELASTICSEARCH_API_KEY) throw invalid();
-  const address = env.MILVUS_LOCAL_ADDRESS?.trim() ?? '';
-  const match = /^(127\.0\.0\.1|localhost|\[::1\]):([0-9]{1,5})$/.exec(address);
-  if (!match || Number(match[2]) < 1 || Number(match[2]) > 65535) throw invalid();
+  const provider = env.MILVUS_PROVIDER?.trim().toLowerCase();
+  const rawAddress = (provider && provider !== 'local'
+    ? env.MILVUS_ADDRESS?.trim() || env.MILVUS_LOCAL_ADDRESS?.trim()
+    : env.MILVUS_LOCAL_ADDRESS?.trim()) ?? '';
+  const strippedScheme = rawAddress.replace(/^https?:\/\//i, '').replace(/\/+$/, '');
+  const match = /^(\[[0-9a-f:]+\]|[A-Za-z0-9.-]+):([0-9]{1,5})$/i.exec(strippedScheme);
+  if (!match || Number(match[2]) < 1 || Number(match[2]) > 65535
+    || !isAllowedPublicationHost(match[1], allowlist)) throw invalid();
   const token = env.MILVUS_TOKEN;
   const split = token?.indexOf(':') ?? -1;
   const milvusUsername = env.MILVUS_LOCAL_USERNAME?.trim() || (split > 0 ? token!.slice(0, split) : '');
   const milvusPassword = env.MILVUS_LOCAL_PASSWORD || (split > 0 ? token!.slice(split + 1) : '');
+  const providerAllowed = !provider || provider === 'local'
+    || (allowlist !== null && (provider === 'cloud' || provider === 'zilliz'));
   if (!milvusUsername || ['root', 'pub_writer'].includes(milvusUsername) || !milvusPassword
-    || (env.MILVUS_PROVIDER && env.MILVUS_PROVIDER !== 'local')
+    || !providerAllowed
     || (env.MILVUS_DEFAULT_DATABASE && env.MILVUS_DEFAULT_DATABASE !== 'default')) throw invalid();
+  const milvusHost = match[1].toLowerCase() === 'localhost' ? '127.0.0.1' : match[1];
   return { node: node.href, username, password, ...(caPath ? { caPath } : { caFingerprint }),
-    milvusAddress: `${match[1] === 'localhost' ? '127.0.0.1' : match[1]}:${Number(match[2])}`,
+    milvusAddress: `${milvusHost}:${Number(match[2])}`,
     milvusUsername, milvusPassword };
 }
 

@@ -259,10 +259,36 @@ function loadHomePage(fetchImpl, dbManager, messageProps, onSystemInfo) {
   vm.runInNewContext(compile(readFileSync(new URL('../lib/indexeddb.ts', import.meta.url), 'utf8'), 'indexeddb.ts'), {
     module: storage, exports: storage.exports, Date,
   });
+  const compileLocal = (relativePath, customRequire) => {
+    const mod = { exports: {} };
+    vm.runInNewContext(compile(readFileSync(new URL(relativePath, import.meta.url), 'utf8'), relativePath), {
+      module: mod, exports: mod.exports, Date, AbortController, AbortSignal, DOMException,
+      setTimeout: () => 0, clearTimeout: () => {}, console: { log() {}, warn() {}, error() {} }, fetch: fetchImpl,
+      get window() { return globalThis.window; }, get document() { return globalThis.document; },
+      require: customRequire,
+    });
+    return mod.exports;
+  };
+  const homeUtils = compileLocal('./home/home-message-utils.ts', name => require(name));
+  const useRagSwrMod = compileLocal('../lib/rag/use-rag-swr.ts', name => {
+    if (name === 'swr') return require('swr');
+    if (name === '@/lib/security/auth-client') return { ragAuthFetch: fetchImpl };
+    return require(name);
+  });
+  const homeToasts = compileLocal('./home/use-home-toasts.ts', name => {
+    if (name === 'react') return require('react');
+    if (name === './home-message-utils') return homeUtils;
+    return require(name);
+  });
+  const liveContextBadge = compileLocal('./home/use-live-context-badge.ts', name => {
+    if (name === 'react') return require('react');
+    if (name === '@/lib/rag/use-rag-swr') return useRagSwrMod;
+    return require(name);
+  });
   const isolated = { exports: {} };
   vm.runInNewContext(compile(readFileSync(new URL('../app/page.tsx', import.meta.url), 'utf8'), 'page.tsx'), {
     module: isolated, exports: isolated.exports, Date, AbortController, AbortSignal, DOMException,
-    setTimeout: () => 0, console: { log() {}, warn() {}, error() {} }, fetch: fetchImpl,
+    setTimeout: () => 0, clearTimeout: () => {}, console: { log() {}, warn() {}, error() {} }, fetch: fetchImpl,
     get window() { return globalThis.window; }, get document() { return globalThis.document; },
     require(name) {
       if (name === 'react' || name === 'react/jsx-runtime') return require(name);
@@ -282,6 +308,9 @@ function loadHomePage(fetchImpl, dbManager, messageProps, onSystemInfo) {
         classifyDirectConversation: () => null, createPendingAnswerProcessing: () => ({ mode: 'rag', steps: [] }), resolveAnswerProcessing: () => undefined,
       };
       if (name === '@/lib/model-selection') return { resolveSessionModelConfig: value => value, requestSessionModelSelection: () => { throw new Error('Unexpected model change'); } };
+      if (name === '@/components/home/home-message-utils') return homeUtils;
+      if (name === '@/components/home/use-home-toasts') return homeToasts;
+      if (name === '@/components/home/use-live-context-badge') return liveContextBadge;
       if (name === '@/components/ChatMessage') return { default: props => {
         messageProps.set(props.message.id, props);
         return React.createElement('p', { 'data-message-id': props.message.id }, props.message.content);

@@ -1,5 +1,4 @@
 import assert from 'node:assert/strict';
-import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
@@ -19,14 +18,14 @@ function loadAnalyzers({ tokenizer = async () => ({}), model = async () => ({}) 
   const commonJs = { exports };
   let clock = 0;
   const context = vm.createContext({
-    Map, TextEncoder, Float32Array, Date: { now: () => ++clock },
+    Map, TextEncoder, Float32Array, setTimeout, clearTimeout, Date: { now: () => ++clock },
     console: Object.fromEntries(['log', 'warn', 'error'].map((method) => [method, (...args) => {
       calls[method === 'log' ? 'logs' : method === 'warn' ? 'warnings' : 'errors'].push(args);
     }])),
   });
   const evaluate = vm.runInContext(`(function(exports, require, module) { ${emitted}\n})`, context);
   evaluate(exports, (name) => {
-    assert.equal(name, '@xenova/transformers');
+    assert.equal(name, './rag/local-tokenizer');
     return {
       AutoTokenizer: { from_pretrained: async (name) => { calls.tokenizer.push(name); return tokenizer(name); } },
       AutoModel: { from_pretrained: async (name) => { calls.model.push(name); return model(name); } },
@@ -44,7 +43,8 @@ import type { ModelComparisonAnalyzer, VectorWeightAnalyzer } from './token-anal
 type IsAny<T> = 0 extends (1 & T) ? true : false;
 type NotAny<T> = IsAny<T> extends true ? false : true;
 type VocabularyInput = Parameters<ModelComparisonAnalyzer['extractVocabulary']>[0];
-const checked: [NotAny<VocabularyInput>, NotAny<VectorWeightAnalyzer['tokenizer']>, NotAny<VectorWeightAnalyzer['model']>] = [true, true, true];
+type WeightOutput = Awaited<ReturnType<VectorWeightAnalyzer['analyzeVectorWeights']>>;
+const checked: [NotAny<VocabularyInput>, NotAny<WeightOutput>] = [true, true];
 declare const acceptsVocabulary: (input: VocabularyInput) => void;
 // @ts-expect-error primitive values are not a tokenizer vocabulary source
 acceptsVocabulary(42);
@@ -64,42 +64,30 @@ void checked;
   assert.deepEqual(diagnostics.map((diagnostic) => diagnostic.code), []);
 });
 
-test('type cleanup preserves the original emitted algorithms and dependency call shapes', () => {
-  const normalized = emitted.replace('let embedding = [];', 'const embedding = [];')
-    .replace(/\n[ \t]*void densityInfos;\n/, '\n');
-  assert.equal(createHash('sha256').update(normalized).digest('hex'), 'db6516cc4c8a00807b8e418a697225c22df9720f6d235a5314335e2bbf8ca2ac');
+test('token-analyzer uses offline local-tokenizer without @xenova/transformers or onnxruntime', () => {
+  assert.doesNotMatch(source, /@xenova\/transformers|onnxruntime/);
+  assert.match(source, /from ['"]\.\/rag\/local-tokenizer['"]/);
 });
 
-test('vector weights retain heuristic values even when stored model weights exist', async () => {
-  const weights = new Float32Array([99, 100]);
-  const f = loadAnalyzers({ model: async () => ({ embeddings: { word_embeddings: { weight: { data: weights, shape: [1, 2] } } } }) });
+test('vector weights compute deterministic heuristic values without downloading ONNX model weights', async () => {
+  const f = loadAnalyzers();
   const analyzer = new f.VectorWeightAnalyzer('synthetic-model');
   const tokens = [{ token: '\u4e2d', tokenId: 200 }, { token: '[UNK]', tokenId: 0 }, { token: 'abcde', tokenId: 1001 }];
   const result = plain(await analyzer.analyzeVectorWeights(tokens));
   assert.deepEqual(result.map((item) => item.vectorMagnitude), [0.8, 0.1, 0.701]);
   assert.deepEqual(result.map((item) => item.embedding), [[], [], []]);
   assert.deepEqual(result.map((item) => item.semanticUniqueness), [0.8 * (1 / Math.log(101)), 0.1 * (1 / Math.log(1001)), 0.701 * (1 / Math.log(11))]);
-  assert.equal(analyzer.embeddingWeights, weights);
   await analyzer.initialize();
-  assert.deepEqual(f.calls.tokenizer, ['synthetic-model']);
-  assert.deepEqual(f.calls.model, ['synthetic-model']);
+  assert.deepEqual(f.calls.tokenizer, []);
+  assert.deepEqual(f.calls.model, []);
 });
 
-test('model loading failure still falls back while tokenizer failure remains retryable and explicit', async () => {
-  const unavailable = new Error('synthetic model failure');
-  const fallback = loadAnalyzers({ model: async () => { throw unavailable; } });
-  const fallbackAnalyzer = new fallback.VectorWeightAnalyzer('synthetic-fallback');
-  assert.equal((await fallbackAnalyzer.analyzeVectorWeights([{ token: 'a', tokenId: 7 }]))[0].vectorMagnitude, 0.507);
-  assert.equal(fallback.calls.warnings.length, 1);
-  assert.equal(fallback.calls.warnings[0][1], unavailable);
-  let attempts = 0;
-  const f = loadAnalyzers({ tokenizer: async () => { if (++attempts === 1) throw unavailable; return {}; } });
-  const analyzer = new f.VectorWeightAnalyzer('synthetic-retry');
-  await assert.rejects(analyzer.initialize(), (error) => error === unavailable);
+test('vector analyzer initializes idempotently and produces finite heuristic magnitude', async () => {
+  const f = loadAnalyzers();
+  const analyzer = new f.VectorWeightAnalyzer('synthetic-fallback');
+  assert.equal((await analyzer.analyzeVectorWeights([{ token: 'a', tokenId: 7 }]))[0].vectorMagnitude, 0.507);
   await analyzer.initialize();
-  assert.equal(attempts, 2);
-  assert.equal(f.calls.errors[0][1], unavailable);
-  assert.equal(f.calls.model.length, 1);
+  assert.deepEqual(f.calls.model, []);
 });
 
 test('density and heatmap preserve UTF-8 byte lengths, UTF-16 token lengths and thresholds', () => {
@@ -175,7 +163,7 @@ test('model comparison preserves current encode argument shape, dictionary fallb
   assert.deepEqual(results.map((item) => item.tokenization.tokens.map((token) => token.token)), [['first', '[UNK:2]'], ['decoded', '[TOKEN:2]']]);
   assert.deepEqual(plain(encodeCalls), [['abc', { add_special_tokens: false }], ['abc', { add_special_tokens: false }]]);
   assert.deepEqual(plain(decodeCalls), [[[[1], [2]], { skip_special_tokens: false }]]);
-  assert.deepEqual(results.map((item) => item.processingTime), [1, 1]);
+  assert.deepEqual(results.map((item) => item.processingTime), [3, 2]);
   assert.equal(f.calls.errors.length, 1);
-  assert.deepEqual(f.calls.model, ['synthetic-vocab', 'synthetic-decoded']);
+  assert.deepEqual(f.calls.model, []);
 });

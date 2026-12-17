@@ -1,5 +1,6 @@
 import { defineConfig, globalIgnores } from "eslint/config";
 import { createRequire } from "node:module";
+import eslintReact from "@eslint-react/eslint-plugin";
 
 // These installed Next configs export CommonJS arrays. Load the same objects
 // without Node's expensive ESM named-export discovery; rules/ignores stay unchanged.
@@ -11,9 +12,13 @@ const eslintConfig = defineConfig([
   ...nextVitals,
   ...nextTs,
   {
+    plugins: {
+      "@eslint-react": eslintReact,
+    },
     rules: {
       // eslint-plugin-react 7.37.x still calls pre-ESLint-10 rule context
-      // helpers in React rules. Keep ESLint 10 latest while Next's plugin catches up.
+      // helpers in React rules. Disable legacy plugin rules and restore
+      // critical React 19 / JSX safety checks via ESLint 10-native @eslint-react.
       "react/display-name": "off",
       "react/jsx-key": "off",
       "react/jsx-no-comment-textnodes": "off",
@@ -36,6 +41,13 @@ const eslintConfig = defineConfig([
       "react/prop-types": "off",
       "react/react-in-jsx-scope": "off",
       "react/require-render-return": "off",
+      "@eslint-react/no-missing-key": "error",
+      "@eslint-react/no-duplicate-key": "error",
+      "@eslint-react/jsx-no-children-prop": "error",
+      "@eslint-react/jsx-no-comment-textnodes": "error",
+      "@eslint-react/dom-no-dangerously-set-innerhtml-with-children": "error",
+      "@eslint-react/dom-no-void-elements-with-children": "error",
+      "@eslint-react/no-direct-mutation-state": "error",
     },
   },
   // Override default ignores of eslint-config-next.

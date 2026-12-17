@@ -81,6 +81,25 @@ services:
       elasticsearch:
         condition: service_healthy
 
+  ingestion-worker:
+    environment:
+      RAG_PERSISTENCE_BACKEND: ${RAG_PERSISTENCE_BACKEND:-postgres}
+      DATABASE_URL: postgresql://${POSTGRES_USER:-rag}:${POSTGRES_PASSWORD:-rag-local-dev-only}@postgres:5432/${POSTGRES_DB:-rag_system}
+      POSTGRES_URL: ""
+      POSTGRES_SSL_MODE: disable
+      RAG_INGESTION_WORKER_ENABLED: ${RAG_INGESTION_WORKER_ENABLED:-true}
+      RAG_UNIFIED_PUBLICATION_MODE: ${RAG_UNIFIED_PUBLICATION_MODE:-active}
+      RAG_DEFAULT_TENANT_ID: ${RAG_DEFAULT_TENANT_ID:-00000000-0000-0000-0000-000000000001}
+      RAG_DEFAULT_CORPUS_ID: ${RAG_DEFAULT_CORPUS_ID:-00000000-0000-0000-0000-000000000002}
+      OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:-http://host.docker.internal:11434}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      milvus:
+        condition: service_started
+      elasticsearch:
+        condition: service_healthy
+
   postgres:
     image: postgres:17-bookworm
     environment:

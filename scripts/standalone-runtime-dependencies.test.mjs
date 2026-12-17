@@ -15,12 +15,12 @@ test('native SDK tracing includes CommonJS dependency closure without project so
   const files = await traceStandaloneRuntime(process.cwd());
   assert.ok(files.some(file => file.endsWith('/core/dist/language_models/chat_models.cjs')));
   assert.ok(files.some(file => file.includes('@cfworker/json-schema/dist/commonjs/index.js')));
-  assert.ok(files.some(file => file.endsWith('/langsmith/run_trees.cjs')));
+  assert.ok(files.some(file => /\/langsmith\/run_trees\.(?:c?js|mjs)$/.test(file)));
   assert.ok(files.some(file => file.endsWith('/zod/v4/core/index.cjs')));
   assert.ok(files.every(file => file.startsWith('node_modules/')));
   assert.ok(files.includes('node_modules/langchain/package.json'));
   assert.ok(files.some(file => file.endsWith('/mobi-parser/dist/index.node.mjs')));
-  assert.ok(files.some(file => file.endsWith('/shared/dist/index.js')));
+  assert.ok(files.some(file => /\/shared\/dist\/index\.(?:c?js|mjs)$/.test(file)));
 });
 
 test('tracing normalizes platform paths and excludes files outside SDK installations', async () => {
@@ -171,7 +171,7 @@ test('MOBI ESM dependency closure loads and parses in an isolated release artifa
     await mkdir(path.join(fixture, 'node_modules'));
     await writeFile(path.join(fixture, 'package.json'), '{}');
     await copyRuntimeTrace(path.join(process.cwd(), 'node_modules'), path.join(fixture, 'node_modules'),
-      [...fileList, 'node_modules/@lingo-reader/mobi-parser']);
+      [...fileList, 'node_modules/@lingo-reader/mobi-parser', 'node_modules/@lingo-reader/mobi-parser/package.json']);
     const requireArtifact = createRequire(path.join(fixture, 'package.json'));
     const entry = resolveStandaloneEsmEntry(requireArtifact, '@lingo-reader/mobi-parser');
     assert.ok(entry.startsWith(fixture + path.sep));

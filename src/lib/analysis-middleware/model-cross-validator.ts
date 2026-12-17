@@ -5,7 +5,6 @@
  * 将不同模型的输出通过"字符索引"进行强对齐
  */
 
-import { AutoTokenizer } from '@xenova/transformers';
 import { DecisionCaptureEngine } from './decision-capture-engine';
 import { DensityCalculator } from './density-calculator';
 import type {

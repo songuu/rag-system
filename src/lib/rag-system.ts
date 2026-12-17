@@ -6,7 +6,7 @@ import { BaseChatModel } from "@langchain/core/language_models/chat_models";
 import { Embeddings } from "@langchain/core/embeddings";
 import { ObservabilityEngine, type TraceUpdateCallback } from "./observability";
 import { createLangSmithThreadId } from "./langsmith/config";
-import { AutoTokenizer } from "@xenova/transformers";
+import { AutoTokenizer } from "./rag/local-tokenizer";
 import path from "path";
 import { createLLM, createEmbedding, getModelFactory, isOllamaProvider, isCustomProvider } from "./model-config";
 import { getEmbeddingProvider, getEmbeddingConfigSummary } from "./embedding-config";

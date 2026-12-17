@@ -5,11 +5,12 @@ import { safeDurableErrorDiagnostic, type DurableIoErrorDiagnostic } from '@/lib
 import { assertLegacyDurableActorAccess, resolveAskRequestId } from './prepared-request';
 import type { PreparedAskRequest } from './prepared-request';
 // Provider dependencies are loaded only when a request needs RAG execution.
-import { getRagSystem } from '@/lib/rag-instance';
+// Local memory RAG is lazy-loaded inside handleMemoryQuery to keep legacy runtime out of production paths.
 import { ANSWER_MAX_OUTPUT_TOKENS, COVERAGE_MAX_OUTPUT_TOKENS, assertCompleteAnswer } from '@/lib/models/answer-output';
 import { assertGroundedAnswerPresentation } from '@/lib/rag/retrieval/answer-presentation';
 import { resolveGroundedJudgmentAnswer, type JudgmentDecision } from '@/lib/rag/retrieval/judgment-answer';
 import { emitAskAnswerDelta, isAskAnswerStreamingEnabled, observeAskStage, observeProviderInvocation, setAskObservationMetadata } from '@/lib/rag/core/provider-usage-observer';
+import { isLiveTokenStreamingEnabled } from '@/lib/rag/core/streaming-policy';
 import { streamAnswerMessage } from '@/lib/models/answer-stream';
 import {
   analyzeQuery,
@@ -1894,6 +1895,7 @@ async function handleMemoryQuery(policyContext: RagPolicyContext) {
     throw new Error('memory policy requires a server-derived local retrieval scope.');
   }
   throwIfRagRequestAborted(policyContext.signal);
+  const { getRagSystem } = await import('@/lib/rag-instance');
   const ragSystem = await getRagSystem();
   throwIfRagRequestAborted(policyContext.signal);
   let retrievalDetails: Awaited<ReturnType<typeof ragSystem.similaritySearch>> | undefined;
@@ -2725,9 +2727,13 @@ async function handleMilvusQuery(policyContext: RagPolicyContext) {
             question, evidence: contextPack.includedEvidence,
             generateAnswer: async () => {
               const streamActive = policyId === 'milvus-2step' && isAskAnswerStreamingEnabled();
+              const liveStreaming = streamActive && isLiveTokenStreamingEnabled();
               const generated = await observeProviderInvocation('generation', () =>
                 streamActive
-                  ? streamAnswerMessage({ signal, onDelta: () => { answerStreamUsed = true; },
+                  ? streamAnswerMessage({ signal, onDelta: chunk => {
+                      answerStreamUsed = true;
+                      if (liveStreaming) emitAskAnswerDelta(chunk);
+                    },
                     stream: requestSignal => llm.stream(messages, { signal: requestSignal }) })
                   : llm.invoke(messages, { signal }), {
                     model: llmModel, purpose: 'answer', route: 'legacy-milvus', messages, evidenceChunkCount: contextPack.includedEvidence.length, streaming: streamActive,
@@ -2761,9 +2767,9 @@ async function handleMilvusQuery(policyContext: RagPolicyContext) {
     llmTime = Date.now() - llmStartedAt;
   }
   assertGroundedAnswerPresentation(answer, contextPack.includedEvidence.length);
-  // Footer-only attribution can only be checked on the completed answer.
-  // Keep provider streaming/usage, but never expose a draft that may fail the gate.
-  if (answerStreamUsed) emitAskAnswerDelta(answer);
+  // In default buffered mode, emit after grounding check passes; in live
+  // token streaming mode, deltas were already streamed incrementally above.
+  if (answerStreamUsed && !isLiveTokenStreamingEnabled()) emitAskAnswerDelta(answer);
   const cacheIdentityBase = {
     tenantId: retrievalScope.tenantId,
     corpusId: retrievalScope.corpusId,

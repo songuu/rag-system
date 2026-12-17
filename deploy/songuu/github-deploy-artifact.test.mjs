@@ -67,8 +67,11 @@ test('GitHub standalone archive carries the PostgreSQL migration runtime', () =>
   );
   assert.match(
     packageStep,
-    /tar --format=gnu --hard-dereference -C \/app --owner=0 --group=0 --numeric-owner -czf - server\.js \.next public node_modules db\/postgres scripts\/migrate-postgres\.mjs scripts\/backfill-local-postgres\.mjs scripts\/verify-postgres-runtime\.mjs/
+    /tar --format=gnu --hard-dereference -C \/app --owner=0 --group=0 --numeric-owner -czf - server\.js \.next public node_modules graph-control-worker\.cjs elasticsearch-index-worker\.cjs ingestion-worker\.cjs db\/postgres scripts\/migrate-postgres\.mjs scripts\/backfill-local-postgres\.mjs scripts\/verify-postgres-runtime\.mjs/
   );
+  assert.match(packageStep, /grep -qx 'graph-control-worker\.cjs' "\$\{entries\}"/);
+  assert.match(packageStep, /grep -qx 'elasticsearch-index-worker\.cjs' "\$\{entries\}"/);
+  assert.match(packageStep, /grep -qx 'ingestion-worker\.cjs' "\$\{entries\}"/);
   assert.match(
     packageStep,
     /python3 deploy\/songuu\/extract-release-artifact\.py requirements "\$\{archive\}"/
