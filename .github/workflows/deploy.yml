@@ -927,7 +927,7 @@ jobs:
           test "${portal_code}" = '200'
           ui_code="$(curl -k -sS -o /dev/null -w '%{http_code}' "https://${DOMAIN}${BASE_PATH}")"
           echo "public anonymous RAG UI -> ${ui_code}"
-          test "${ui_code}" = '302'
+          test "${ui_code}" = '200'
 
       - name: Roll back unfinished public PostgreSQL cutover
         if: ${{ failure() || cancelled() }}
