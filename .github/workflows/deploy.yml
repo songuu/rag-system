@@ -919,13 +919,17 @@ jobs:
       - name: Verify public deployment
         run: |
           set -euo pipefail
-          live_code="$(curl -k -sS -o /dev/null -w '%{http_code}' "https://${DOMAIN}/rag-api/health/live")"
+          curl_args=(-k -sS -o /dev/null -w '%{http_code}')
+          if [[ "${DEPLOY_HOST}" =~ ^[0-9]+(\.[0-9]+){3}$ ]]; then
+            curl_args+=(--resolve "${DOMAIN}:443:${DEPLOY_HOST}")
+          fi
+          live_code="$(curl "${curl_args[@]}" "https://${DOMAIN}/rag-api/health/live")"
           echo "public liveness -> ${live_code}"
           test "${live_code}" = '200'
-          portal_code="$(curl -k -sS -o /dev/null -w '%{http_code}' "https://${DOMAIN}/")"
+          portal_code="$(curl "${curl_args[@]}" "https://${DOMAIN}/")"
           echo "public gateway -> ${portal_code}"
           test "${portal_code}" = '200'
-          ui_code="$(curl -k -sS -o /dev/null -w '%{http_code}' "https://${DOMAIN}${BASE_PATH}")"
+          ui_code="$(curl "${curl_args[@]}" "https://${DOMAIN}${BASE_PATH}")"
           echo "public anonymous RAG UI -> ${ui_code}"
           test "${ui_code}" = '200'
 
