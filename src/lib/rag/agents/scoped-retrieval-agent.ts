@@ -281,7 +281,7 @@ export async function invokeScopedRetrievalAgent(input: {
             && contextPack.includedEvidence.length < retrieval.maxEvidence
             && estimateEvidenceContextTokens(contextPack.context) < retrieval.maxContextTokens
             ? Math.max(0, retrieval.maxSearches - searchCallCount) : 0;
-          let response = await observeProviderInvocation('generation', async () => handler(structuredDecision ? {
+          const effectiveRequest = structuredDecision ? {
             ...request,
             tools: [],
             systemMessage: new SystemMessage(buildScopedDecisionSystemPrompt({ searchesRemaining, stopReason: searchStopReason })),
@@ -291,7 +291,24 @@ export async function invokeScopedRetrievalAgent(input: {
               // adapters receive only the locally validated JSON contract.
               ...(input.model._llmType() === 'ollama' ? { format: SCOPED_AGENT_DECISION_SCHEMA } : {}),
             },
-          } : request));
+          } : request;
+          const observedMessages = [
+            ...(effectiveRequest.systemMessage ? [{ role: 'system', content: effectiveRequest.systemMessage.content }] : []),
+            ...(Array.isArray(effectiveRequest.messages) ? effectiveRequest.messages : []),
+          ];
+          const observedTools = Array.isArray(effectiveRequest.tools)
+            ? effectiveRequest.tools.map((tool: unknown) => {
+                const t = tool as { name?: string; description?: string; schema?: unknown };
+                return { name: t.name, description: t.description, parameters: t.schema };
+              })
+            : [];
+          let response = await observeProviderInvocation('generation', async () => handler(effectiveRequest), {
+            purpose: structuredDecision ? 'scoped_agent_decision' : 'scoped_agent_step',
+            route: 'scoped-agent',
+            messages: observedMessages,
+            tools: observedTools,
+            evidenceChunkCount: contextPack.includedEvidence.length,
+          });
           signal.throwIfAborted();
           modelResponseCount += 1;
           if (structuredDecision) {

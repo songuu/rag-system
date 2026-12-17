@@ -20,7 +20,7 @@ import {
   STRICT_EVIDENCE_DEFAULT_REPAIR_BUDGET_MS,
 } from '@/lib/rag/citations/strict-evidence-policy';
 import { publicationReadWithin } from '@/lib/documents/publication-read-deadline';
-import { observeProviderInvocation, observeAskStage, peekCurrentAskProviderUsage } from '@/lib/rag/core/provider-usage-observer';
+import { observeProviderInvocation, observeAskStage, peekCurrentAskProviderUsage, setAskObservationMetadata } from '@/lib/rag/core/provider-usage-observer';
 import { PublicationRetrievalPolicyError, PublicationLexicalProfileUnavailableError } from '@/lib/documents/publication-retrieval-policy';
 import { resolveKnowledgeConfig, knowledgeConfigIdentity, assertKnowledgeConfigPrecondition } from '@/lib/knowledge/config-resolver';
 import { KnowledgeConfigError } from '@/lib/knowledge/config-store';
@@ -113,6 +113,18 @@ export async function executePublishedAsk(request: NextRequest, prepared: Prepar
         elapsedMs: Math.round(performance.now() - contextStarted), inputCount: retrieved.evidence.length,
         outputCount: pack.includedEvidence.length });
       record?.setResultCount(pack.includedEvidence.length);
+      setAskObservationMetadata({
+        requestId,
+        tenantId: securityContext.tenantId,
+        corpusId: securityContext.corpusId,
+        ...(input.sessionId ? { sessionId: input.sessionId } : {}),
+        route: 'published-documents',
+        model,
+        executionMode: input.executionMode,
+        publicationViewDigest: viewDigest,
+        evidenceChunkCount: pack.includedEvidence.length,
+        contextTokenBudget,
+      });
       let answer = '根据当前知识库无法回答该问题。';
       let llmTime = 0;
       let generationInvoked = false;
@@ -129,12 +141,16 @@ export async function executePublishedAsk(request: NextRequest, prepared: Prepar
               selectDecision: async ({schema,messages}) => {
                 generationInvoked = true;
                 const selection=await observeProviderInvocation('generation',()=>llm.withStructuredOutput<JudgmentDecision>(
-                  schema,{name:'grounded_judgment',method:'jsonSchema',includeRaw:true}).invoke(messages,{signal}));
+                  schema,{name:'grounded_judgment',method:'jsonSchema',includeRaw:true}).invoke(messages,{signal}),{
+                    model, purpose: 'judgment', route: 'published-documents', messages, evidenceChunkCount: pack.includedEvidence.length,
+                  });
                 assertCompleteAnswer(selection.raw);return selection.parsed;
               },
               generateAnswer:async()=>{
                 generationInvoked = true;
-                const generated=await observeProviderInvocation('generation',()=>llm.invoke(messages,{signal}));
+                const generated=await observeProviderInvocation('generation',()=>llm.invoke(messages,{signal}),{
+                  model, purpose: 'answer', route: 'published-documents', messages, evidenceChunkCount: pack.includedEvidence.length,
+                });
                 assertCompleteAnswer(generated);return answerText(generated);
               }});
           } });
@@ -189,7 +205,9 @@ export async function executePublishedAsk(request: NextRequest, prepared: Prepar
                   maxTokens: maxOutputTokens,
                 });
                 generationInvoked = true;
-                const generated = await observeProviderInvocation('generation', () => llm.invoke(repairMessages, { signal: repairSignal }));
+                const generated = await observeProviderInvocation('generation', () => llm.invoke(repairMessages, { signal: repairSignal }), {
+                  model, purpose: 'strict_repair', route: 'published-documents', messages: repairMessages, evidenceChunkCount: pack.includedEvidence.length,
+                });
                 assertCompleteAnswer(generated);
                 return answerText(generated);
               },

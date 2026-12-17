@@ -30,6 +30,7 @@ const NAVIGATION_GROUPS: readonly { label: string; links: readonly HeaderNavigat
   { label: '知识与内容', links: [
     { href: '/documents', label: '文档管理', icon: 'fa-file-lines', color: 'text-blue-600', desktopLabel: true },
     { href: '/document-search', label: '文档搜索', icon: 'fa-magnifying-glass', color: 'text-emerald-600', desktopLabel: true },
+    { href: '/context-management?mode=dissector&sessionId=ask-live-demo-session', label: '上下文管理', icon: 'fa-layer-group', color: 'text-amber-600', desktopLabel: true },
     { href: '/blog', label: '技术博客', icon: 'fa-book-open', color: 'text-orange-500', desktopLabel: false },
     { href: '/prompt-optimizer', label: '提示词优化台', icon: 'fa-wand-magic-sparkles', color: 'text-amber-600', desktopLabel: false },
   ] },
@@ -49,7 +50,6 @@ const NAVIGATION_GROUPS: readonly { label: string; links: readonly HeaderNavigat
     { href: '/knowledge-graph', label: 'Neo4j 知识图谱', icon: 'fa-share-alt', color: 'text-cyan-600', desktopLabel: false },
     { href: '/mirofish', label: 'MiroFish 群体模拟', icon: 'fa-fish', color: 'text-pink-500', desktopLabel: false },
     { href: '/adaptive-entity-rag', label: '自适应实体路由', icon: 'fa-route', color: 'text-cyan-500', desktopLabel: false },
-    { href: '/context-management', label: '上下文管理', icon: 'fa-layer-group', color: 'text-amber-500', desktopLabel: false },
   ] },
 ];
 const NOOP = () => undefined;

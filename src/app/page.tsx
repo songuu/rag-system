@@ -224,6 +224,41 @@ export default function HomePage() {
   const [lastUserQuery, setLastUserQuery] = useState<string>('');
   const [lastAiResponse, setLastAiResponse] = useState<string>('');
   const [showExpansionWorkflow, setShowExpansionWorkflow] = useState(true);
+  const currentAskSessionId = 'demo-session';
+  const currentLiveContextSessionId = `ask-live-${currentAskSessionId}`;
+  const currentContextDissectHref = `/context-management?mode=dissector&sessionId=${encodeURIComponent(currentLiveContextSessionId)}`;
+  const [liveContextBadge, setLiveContextBadge] = useState<{
+    totalTokens: number;
+    cacheHitRatio: number;
+    requestCount: number;
+    prefixDriftCount: number;
+  } | null>(null);
+
+  const refreshLiveContextBadge = useCallback(() => {
+    void fetch(
+      `/rag-api/context-management/compression?action=session-dissection&sessionId=${encodeURIComponent(currentLiveContextSessionId)}`
+    )
+      .then(async res => {
+        if (!res.ok) return;
+        const json = await res.json();
+        if (json.success && json.dissection) {
+          setLiveContextBadge({
+            totalTokens: json.dissection.totalTokensConsumed ?? 0,
+            cacheHitRatio: json.dissection.cumulativeCacheHitRatio ?? 0,
+            requestCount: json.askMeta?.requestCount ?? json.dissection.turnTimeline?.length ?? 0,
+            prefixDriftCount: json.askMeta?.prefixDriftCount ?? 0,
+          });
+        }
+      })
+      .catch(() => {});
+  }, [currentLiveContextSessionId]);
+
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      refreshLiveContextBadge();
+    }, 0);
+    return () => clearTimeout(timer);
+  }, [refreshLiveContextBadge]);
 
   const askAbortControllerRef = useRef<AbortController | null>(null);
   const conversationHistoryRef = useRef<ConversationHistoryMessage[]>([]);
@@ -1207,7 +1242,7 @@ export default function HomePage() {
           llmModel,
           embeddingModel,
           userId: 'demo-user',
-          sessionId: 'demo-session',
+          sessionId: currentAskSessionId,
           storageBackend,
           useAgenticRAG: useAgenticRAG && storageBackend === 'milvus' && !useAdaptiveEntityRAG, // 只有 Milvus 后端支持 Agentic RAG
           useAdaptiveEntityRAG: useAdaptiveEntityRAG && storageBackend === 'milvus', // 只有 Milvus 后端支持自适应实体 RAG
@@ -1586,6 +1621,7 @@ export default function HomePage() {
       setIsLoading(false);
       if (!isRetry) setInput('');
       setShowQueryProcessing(false);
+      refreshLiveContextBadge();
     }
   };
 
@@ -1735,9 +1771,44 @@ export default function HomePage() {
           <div className="min-w-0 lg:col-span-2">
             <div className="bg-white rounded-lg shadow-sm border">
               {/* 聊天头部 */}
-              <div className="border-b px-6 py-4">
-                <h2 className="text-lg font-medium text-gray-900">智能问答</h2>
-                <p className="text-sm text-gray-500 mt-1">向知识库提问，获得基于文档的准确回答</p>
+              <div className="border-b px-6 py-4 flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <h2 className="text-lg font-medium text-gray-900">智能问答</h2>
+                  <p className="text-sm text-gray-500 mt-0.5">向知识库提问，获得基于文档的准确回答</p>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <Link
+                    href={currentContextDissectHref}
+                    title="直接查看当前对话的 9 类 Token 拆解、KV 缓存命中与前缀漂移"
+                    className="group inline-flex items-center gap-2 rounded-lg bg-slate-900 px-3.5 py-2 text-xs font-medium text-white shadow-sm ring-1 ring-slate-700/80 transition-all hover:bg-slate-800 hover:shadow-md focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-500"
+                  >
+                    <span className="h-2 w-2 rounded-full bg-emerald-400 animate-pulse" aria-hidden="true" />
+                    <i className="fas fa-layer-group text-amber-400" aria-hidden="true" />
+                    <span>当前对话上下文</span>
+                    {liveContextBadge && liveContextBadge.totalTokens > 0 && (
+                      <span className="rounded bg-white/10 px-1.5 py-0.5 font-mono text-[11px] text-amber-200">
+                        {liveContextBadge.totalTokens >= 1000
+                          ? `${(liveContextBadge.totalTokens / 1000).toFixed(1)}k`
+                          : liveContextBadge.totalTokens}{' '}
+                        tok
+                      </span>
+                    )}
+                    {liveContextBadge && liveContextBadge.prefixDriftCount > 0 && (
+                      <span className="rounded bg-rose-500/25 px-1.5 py-0.5 font-mono text-[10px] text-rose-200 border border-rose-400/40">
+                        ⚠漂移×{liveContextBadge.prefixDriftCount}
+                      </span>
+                    )}
+                    <span className="text-slate-400 transition-transform group-hover:translate-x-0.5">→</span>
+                  </Link>
+                  <Link
+                    href="/context-management?mode=insights"
+                    title="查看全部会话的上下文洞察总览与活跃热力图"
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-medium text-slate-700 transition-colors hover:border-amber-300 hover:bg-amber-50 hover:text-amber-800"
+                  >
+                    <i className="fas fa-chart-pie text-amber-500" aria-hidden="true" />
+                    <span>上下文总览</span>
+                  </Link>
+                </div>
               </div>
 
               {/* 聊天消息区域 */}
@@ -2080,14 +2151,14 @@ export default function HomePage() {
                   <span className="text-[9px] text-gray-500">实体路由</span>
                 </Link>
                 <Link
-                  href="/context-management"
+                  href={currentContextDissectHref}
                   className="group flex flex-col items-center gap-1.5 p-2.5 bg-white rounded-lg border border-amber-200 hover:border-amber-400 hover:shadow-md transition-all"
                 >
                   <div className="w-9 h-9 rounded-full bg-gradient-to-br from-amber-500 to-orange-600 flex items-center justify-center text-white text-base group-hover:scale-110 transition-transform">
                     📚
                   </div>
                   <span className="text-xs font-medium text-gray-700">Context</span>
-                  <span className="text-[9px] text-gray-500">上下文管理</span>
+                  <span className="text-[9px] text-gray-500">当前对话上下文</span>
                 </Link>
               </div>
               <p className="text-[10px] text-gray-500 mt-3 text-center">

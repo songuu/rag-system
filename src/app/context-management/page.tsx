@@ -4,6 +4,9 @@ import { ragAuthFetch as fetch } from '@/lib/security/auth-client';
 
 import { useState, useEffect, useRef, useCallback } from 'react';
 import Link from 'next/link';
+import { ContextCompressionWorkspace } from '@/components/ContextCompressionWorkspace';
+import { ContextInsightsDashboard } from '@/components/ContextInsightsDashboard';
+import { SessionContextDissector, type SessionListItem } from '@/components/SessionContextDissector';
 
 // ==================== 类型定义 ====================
 
@@ -62,6 +65,11 @@ interface EmbeddingModel {
 // ==================== 主组件 ====================
 
 export default function ContextManagementPage() {
+  const [workspaceMode, setWorkspaceMode] = useState<'insights' | 'dissector' | 'compression' | 'legacy'>('insights');
+  const [insightCurrency, setInsightCurrency] = useState<'CNY' | 'USD'>('CNY');
+  const [selectedDissectSessionId, setSelectedDissectSessionId] = useState<string | null>(null);
+  const [insightSessions, setInsightSessions] = useState<SessionListItem[]>([]);
+
   // 会话管理状态
   const [sessions, setSessions] = useState<SessionMetadata[]>([]);
   const [currentSessionId, setCurrentSessionId] = useState<string | null>(null);
@@ -164,6 +172,50 @@ export default function ContextManagementPage() {
     });
   }, []);
   
+  const syncUrlParams = useCallback(
+    (nextMode: 'insights' | 'dissector' | 'compression' | 'legacy', nextSessionId: string | null) => {
+      if (typeof window === 'undefined') return;
+      const url = new URL(window.location.href);
+      url.searchParams.set('mode', nextMode);
+      if (nextSessionId && (nextMode === 'dissector' || nextMode === 'compression')) {
+        url.searchParams.set('sessionId', nextSessionId);
+      } else {
+        url.searchParams.delete('sessionId');
+      }
+      window.history.replaceState(null, '', url.toString());
+    },
+    []
+  );
+
+  // 支持从首页直接深链进入指定模式与当前对话拆解（例如 ?mode=dissector&sessionId=ask-live-demo-session）
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      const params = new URLSearchParams(window.location.search);
+      const paramMode = params.get('mode');
+      const paramSessionId = params.get('sessionId')?.trim() || null;
+      const resolvedMode: 'insights' | 'dissector' | 'compression' | 'legacy' =
+        paramMode === 'insights' || paramMode === 'dissector' || paramMode === 'compression' || paramMode === 'legacy'
+          ? paramMode
+          : paramSessionId
+            ? 'dissector'
+            : 'insights';
+      if (paramSessionId) setSelectedDissectSessionId(paramSessionId);
+      if (resolvedMode !== 'insights') {
+        setWorkspaceMode(resolvedMode);
+        void fetch('/rag-api/context-management/compression?action=insights&range=30d&source=all')
+          .then(async res => {
+            if (!res.ok) return;
+            const data = await res.json();
+            if (data.success && Array.isArray(data.sessions)) {
+              setInsightSessions(data.sessions);
+            }
+          })
+          .catch(() => {});
+      }
+    }, 0);
+    return () => clearTimeout(timer);
+  }, []);
+
   // 初始化
   useEffect(() => {
     loadSessions();
@@ -634,33 +686,129 @@ export default function ContextManagementPage() {
   // ==================== 主渲染 ====================
   
   return (
-    <div className="min-h-screen bg-gradient-to-br from-slate-950 via-slate-900 to-slate-950 text-white">
+    <div className={`min-h-screen text-white ${workspaceMode === 'insights' || workspaceMode === 'dissector' ? 'bg-[#0d0e11]' : 'bg-gradient-to-br from-slate-950 via-slate-900 to-slate-950'}`}>
       {/* 导航栏 */}
-      <nav className="sticky top-0 z-50 bg-slate-900/80 backdrop-blur-lg border-b border-slate-700/50">
-        <div className="max-w-7xl mx-auto px-4 py-3 flex items-center justify-between">
+      <nav className="sticky top-0 z-50 bg-[#121318]/90 backdrop-blur-lg border-b border-zinc-800/90">
+        <div className="max-w-[1440px] mx-auto px-5 py-2.5 flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-4">
-            <Link href="/" className="text-slate-400 hover:text-white transition-colors">
+            <Link href="/" className="text-zinc-400 hover:text-white text-sm transition-colors">
               ← 返回主页
             </Link>
-            <h1 className="text-xl font-bold bg-gradient-to-r from-cyan-400 to-blue-500 bg-clip-text text-transparent">
-              上下文管理系统
+            <h1 className="text-base font-bold tracking-tight text-zinc-100">
+              上下文洞察与压缩工作台
             </h1>
           </div>
           <div className="flex items-center gap-3">
-            <button
-              onClick={() => setShowConfig(!showConfig)}
-              className={`px-3 py-1.5 rounded-lg text-sm transition-all ${
-                showConfig
-                  ? 'bg-cyan-600 text-white'
-                  : 'bg-slate-700 text-slate-300 hover:bg-slate-600'
-              }`}
-            >
-              ⚙️ 配置
-            </button>
+            <div className="flex items-center bg-[#191a20] rounded-lg p-0.5 border border-zinc-800">
+              <button
+                onClick={() => {
+                  setWorkspaceMode('insights');
+                  syncUrlParams('insights', null);
+                }}
+                className={`px-3 py-1.5 rounded-md text-xs font-medium transition-all ${
+                  workspaceMode === 'insights'
+                    ? 'bg-zinc-100 text-zinc-950 font-semibold'
+                    : 'text-zinc-400 hover:text-white'
+                }`}
+              >
+                📊 上下文洞察
+              </button>
+              <button
+                onClick={() => {
+                  setWorkspaceMode('dissector');
+                  syncUrlParams('dissector', selectedDissectSessionId);
+                }}
+                className={`px-3 py-1.5 rounded-md text-xs font-medium transition-all ${
+                  workspaceMode === 'dissector'
+                    ? 'bg-zinc-100 text-zinc-950 font-semibold'
+                    : 'text-zinc-400 hover:text-white'
+                }`}
+              >
+                🔬 单会话完整拆解
+              </button>
+              <button
+                onClick={() => {
+                  setWorkspaceMode('compression');
+                  syncUrlParams('compression', selectedDissectSessionId);
+                }}
+                className={`px-3 py-1.5 rounded-md text-xs font-medium transition-all ${
+                  workspaceMode === 'compression'
+                    ? 'bg-cyan-600 text-white'
+                    : 'text-zinc-400 hover:text-white'
+                }`}
+              >
+                🗜️ 压缩交互台
+              </button>
+              <button
+                onClick={() => {
+                  setWorkspaceMode('legacy');
+                  syncUrlParams('legacy', null);
+                }}
+                className={`px-3 py-1.5 rounded-md text-xs font-medium transition-all ${
+                  workspaceMode === 'legacy'
+                    ? 'bg-zinc-700 text-white'
+                    : 'text-zinc-400 hover:text-white'
+                }`}
+              >
+                📚 经典 RAG
+              </button>
+            </div>
+            {workspaceMode === 'legacy' && (
+              <button
+                onClick={() => setShowConfig(!showConfig)}
+                className={`px-3 py-1.5 rounded-lg text-sm transition-all ${
+                  showConfig
+                    ? 'bg-cyan-600 text-white'
+                    : 'bg-slate-700 text-slate-300 hover:bg-slate-600'
+                }`}
+              >
+                ⚙️ 配置
+              </button>
+            )}
           </div>
         </div>
       </nav>
       
+      {workspaceMode === 'insights' ? (
+        <ContextInsightsDashboard
+          currency={insightCurrency}
+          onCurrencyChange={setInsightCurrency}
+          onSessionsLoaded={setInsightSessions}
+          onInspectSession={(sid) => {
+            setSelectedDissectSessionId(sid);
+            setWorkspaceMode('dissector');
+            syncUrlParams('dissector', sid);
+          }}
+        />
+      ) : workspaceMode === 'dissector' ? (
+        <SessionContextDissector
+          sessionId={selectedDissectSessionId}
+          sessions={insightSessions}
+          currency={insightCurrency}
+          onSelectSession={(sid) => {
+            setSelectedDissectSessionId(sid);
+            syncUrlParams('dissector', sid);
+          }}
+          onOpenLab={(sid) => {
+            setSelectedDissectSessionId(sid);
+            setWorkspaceMode('compression');
+            syncUrlParams('compression', sid);
+          }}
+          onBackToInsights={() => {
+            setWorkspaceMode('insights');
+            syncUrlParams('insights', null);
+          }}
+        />
+      ) : workspaceMode === 'compression' ? (
+        <ContextCompressionWorkspace
+          initialSessionId={selectedDissectSessionId}
+          onOpenDissector={(sid) => {
+            setSelectedDissectSessionId(sid);
+            setWorkspaceMode('dissector');
+            syncUrlParams('dissector', sid);
+          }}
+        />
+      ) : (
       <div className="max-w-7xl mx-auto p-4 flex gap-4 h-[calc(100vh-64px)]">
         {/* 左侧：会话列表 */}
         <div className="w-64 flex-shrink-0 flex flex-col bg-slate-800/50 rounded-2xl border border-slate-700/50 overflow-hidden">
@@ -1067,6 +1215,7 @@ export default function ContextManagementPage() {
           </div>
         </div>
       </div>
+      )}
     </div>
   );
 }

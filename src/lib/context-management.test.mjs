@@ -816,6 +816,9 @@ function createRouteFixture(fixture, env = { NODE_ENV: 'test', RAG_ACCESS_MODE: 
     require(specifier) {
       if (specifier === 'next/server') return { NextResponse: { json: (body, init) => Response.json(body, init) } };
       if (specifier === '@/lib/security/legacy-route-policy') return policyModule.exports;
+      if (specifier === '@/lib/security/unified-publication-write-guard') {
+        return { getUnifiedPublicationWriteBlock: () => null };
+      }
       assert.equal(specifier, '@/lib/context-management');
       onContextImport();
       return {
