@@ -115,6 +115,10 @@ export default function ContextManagementPage() {
   // 加载会话列表
   const loadSessions = useCallback(async () => {
     return fetch('/rag-api/context-management?action=sessions').then(async res => {
+      if (res.status === 410) {
+        setSessions([]);
+        return;
+      }
       if (!res.ok) {
         throw new Error(`HTTP error! status: ${res.status}`);
       }

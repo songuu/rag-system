@@ -2,6 +2,7 @@
 
 import { ragAuthFetch as fetch } from '@/lib/security/auth-client';
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { extractCompressionApiError, readCompressionApiJson } from './SessionContextDissector';
 
 interface ModelProfileSummary {
   id: string;
@@ -176,6 +177,7 @@ export function ContextCompressionWorkspace({
 
   const [question, setQuestion] = useState('');
   const [busy, setBusy] = useState(false);
+  const [readOnlyMode, setReadOnlyMode] = useState(false);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
 
@@ -203,12 +205,13 @@ export function ContextCompressionWorkspace({
 
   const loadProfilesAndSessions = useCallback(() => {
     return Promise.all([
-      fetch(`${API_BASE}?action=profiles`).then(async res => (res.ok ? res.json() : null)),
-      fetch(`${API_BASE}?action=sessions`).then(async res => (res.ok ? res.json() : null)),
+      fetch(`${API_BASE}?action=profiles`).then(async res => (res.ok ? readCompressionApiJson(res) : null)),
+      fetch(`${API_BASE}?action=sessions`).then(async res => (res.ok ? readCompressionApiJson(res) : null)),
     ])
       .then(([pData, sData]) => {
-        if (pData?.success) setProfiles(pData.profiles || []);
-        if (sData?.success) setSessions(sData.sessions || []);
+        if (typeof pData?.readOnlyMode === 'boolean') setReadOnlyMode(pData.readOnlyMode);
+        if (pData?.success) setProfiles((pData.profiles as ModelProfileSummary[]) || []);
+        if (sData?.success) setSessions((sData.sessions as SessionSummary[]) || []);
       })
       .catch(err => {
         setErrorBanner(err instanceof Error ? err.message : '加载压缩实验室状态失败');
@@ -259,15 +262,19 @@ export function ContextCompressionWorkspace({
           transportMode: overrideMode ?? transportMode,
         }),
       });
-      const data = await res.json();
-      if (!res.ok || !data.success) throw new Error(data.error || `HTTP ${res.status}`);
-      const id = data.session.scope.conversationId;
+      const data = await readCompressionApiJson(res);
+      if (!res.ok || !data.success) throw new Error(extractCompressionApiError(data, res.status));
+      const id = (data.session as SessionSummary).scope.conversationId;
       setCurrentSessionId(id);
-      setInspection({ ...data.inspection, transportMode: data.transportMode });
+      setInspection({
+        ...(data.inspection as SessionInspection),
+        transportMode: (data.transportMode as 'simulator' | 'live') ?? 'simulator',
+      });
       setLastTraceSteps([]);
       setHistoryHits([]);
       await loadProfilesAndSessions();
-      setStatusMessage(`已创建会话 ${id}（${data.profile.id} / ${data.transportMode}）`);
+      const createdProfile = data.profile as { id?: string } | undefined;
+      setStatusMessage(`已创建会话 ${id}（${createdProfile?.id ?? selectedProfileId} / ${String(data.transportMode ?? 'simulator')}）`);
     } catch (err) {
       setErrorBanner(err instanceof Error ? err.message : '创建会话失败');
     }
@@ -301,22 +308,31 @@ export function ContextCompressionWorkspace({
         simulateCompactionFailure: simCompactionOutage,
       }),
     });
-    const data = await res.json();
-    if (!res.ok || !data.success) throw new Error(data.error || `HTTP ${res.status}`);
-    setInspection({ ...data.inspection, transportMode: data.transportMode });
-    setLastTraceSteps(data.turn?.traceSteps || []);
+    const data = await readCompressionApiJson(res);
+    if (!res.ok || !data.success) throw new Error(extractCompressionApiError(data, res.status));
+    setInspection({
+      ...(data.inspection as SessionInspection),
+      transportMode: (data.transportMode as 'simulator' | 'live') ?? 'simulator',
+    });
+    const turnData = data.turn as {
+      traceSteps?: TraceStep[];
+      turnUsage?: { cacheHitRatio?: number; cachedInputTokens?: number; inputTokens?: number };
+      compactionExecuted?: { strategy?: string };
+      serverCompactionBridgeExecuted?: boolean;
+    } | undefined;
+    setLastTraceSteps(turnData?.traceSteps || []);
     setSimFailover(false);
     setSimServerCompaction(false);
     setSimCompactionOutage(false);
 
-    const hitPct = Math.round((data.turn?.turnUsage?.cacheHitRatio ?? 0) * 100);
-    const compactNote = data.turn?.compactionExecuted
-      ? ` · 触发 ${data.turn.compactionExecuted.strategy}`
-      : data.turn?.serverCompactionBridgeExecuted
+    const hitPct = Math.round((turnData?.turnUsage?.cacheHitRatio ?? 0) * 100);
+    const compactNote = turnData?.compactionExecuted
+      ? ` · 触发 ${turnData.compactionExecuted.strategy}`
+      : turnData?.serverCompactionBridgeExecuted
       ? ' · 触发 Responses 服务端压缩明文桥接'
       : '';
     setStatusMessage(
-      `本轮 KV 缓存命中 ${hitPct}%（${data.turn?.turnUsage?.cachedInputTokens ?? 0}/${data.turn?.turnUsage?.inputTokens ?? 0} tok）${compactNote}`
+      `本轮 KV 缓存命中 ${hitPct}%（${turnData?.turnUsage?.cachedInputTokens ?? 0}/${turnData?.turnUsage?.inputTokens ?? 0} tok）${compactNote}`
     );
   };
 
@@ -359,18 +375,29 @@ export function ContextCompressionWorkspace({
           simulateCompactionFailure: strategy === 'in_prefix_append' && simCompactionOutage,
         }),
       });
-      const data = await res.json();
-      if (!res.ok || !data.success) throw new Error(data.error || `HTTP ${res.status}`);
-      setInspection(data.inspection);
+      const data = await readCompressionApiJson(res);
+      if (!res.ok || !data.success) throw new Error(extractCompressionApiError(data, res.status));
+      setInspection(data.inspection as SessionInspection);
       setRightTab('epochs');
       await loadProfilesAndSessions();
-      if (data.compaction?.compacted) {
-        const ep = data.compaction.epoch;
+      const compactionData = data.compaction as {
+        compacted?: boolean;
+        reason?: string;
+        epoch?: {
+          strategy?: string;
+          status?: string;
+          summaryTokens?: number;
+          compactionCachedTokens?: number;
+          compactionPromptTokens?: number;
+        };
+      } | undefined;
+      if (compactionData?.compacted && compactionData.epoch) {
+        const ep = compactionData.epoch;
         setStatusMessage(
           `压缩完成：策略=${ep.strategy}，状态=${ep.status}，摘要 ${ep.summaryTokens} tok（缓存命中 ${ep.compactionCachedTokens ?? 0}/${ep.compactionPromptTokens ?? 0}）`
         );
       } else {
-        setStatusMessage(data.compaction?.reason || '当前活跃窗口无消息需要压缩');
+        setStatusMessage(compactionData?.reason || '当前活跃窗口无消息需要压缩');
       }
     } catch (err) {
       setErrorBanner(err instanceof Error ? err.message : '压缩失败');
@@ -397,13 +424,19 @@ export function ContextCompressionWorkspace({
           alwaysExportAgentMemory: true,
         }),
       });
-      const data = await res.json();
-      if (!res.ok || !data.success) throw new Error(data.error || `HTTP ${res.status}`);
+      const data = await readCompressionApiJson(res);
+      if (!res.ok || !data.success) throw new Error(extractCompressionApiError(data, res.status));
       if (currentSessionId) await loadSession(currentSessionId);
       await loadProfilesAndSessions();
       setRightTab('memory');
+      const sweepReport = data.report as {
+        claimedCount?: number;
+        compactedCount?: number;
+        skippedCount?: number;
+        conflictCount?: number;
+      } | undefined;
       setStatusMessage(
-        `空闲 TTL 扫描完成：认领 ${data.report.claimedCount} 个会话，热缓存压缩 ${data.report.compactedCount} 个，跳过 ${data.report.skippedCount} 个，CAS 冲突放弃 ${data.report.conflictCount} 个`
+        `空闲 TTL 扫描完成：认领 ${sweepReport?.claimedCount ?? 0} 个会话，热缓存压缩 ${sweepReport?.compactedCount ?? 0} 个，跳过 ${sweepReport?.skippedCount ?? 0} 个，CAS 冲突放弃 ${sweepReport?.conflictCount ?? 0} 个`
       );
     } catch (err) {
       setErrorBanner(err instanceof Error ? err.message : '空闲扫描失败');
@@ -442,10 +475,11 @@ export function ContextCompressionWorkspace({
           turns: 14,
         }),
       });
-      const data = await res.json();
-      if (!res.ok || !data.success) throw new Error(data.error || `HTTP ${res.status}`);
-      setBenchmarkRows(data.report?.results || []);
-      setStatusMessage(`已完成 5 组策略 Prefix-Trie KV 缓存基准对比（${data.report.turnsSimulated} 轮）`);
+      const data = await readCompressionApiJson(res);
+      if (!res.ok || !data.success) throw new Error(extractCompressionApiError(data, res.status));
+      const report = data.report as { results?: BenchmarkRow[]; turnsSimulated?: number } | undefined;
+      setBenchmarkRows(report?.results || []);
+      setStatusMessage(`已完成 5 组策略 Prefix-Trie KV 缓存基准对比（${report?.turnsSimulated ?? 0} 轮）`);
     } catch (err) {
       setErrorBanner(err instanceof Error ? err.message : '基准测试失败');
     } finally {
@@ -504,6 +538,11 @@ export function ContextCompressionWorkspace({
       {/* Left Sidebar: Sessions & Lab Configuration */}
       <div className="w-72 flex-shrink-0 flex flex-col gap-3">
         <div className="bg-slate-800/60 rounded-2xl border border-slate-700/60 p-3 space-y-2.5">
+          {readOnlyMode && (
+            <div className="rounded-lg border border-amber-500/40 bg-amber-500/10 px-2.5 py-2 text-[11px] leading-relaxed text-amber-200">
+              当前为生产只读观测模式（viewer 权限）：压缩实验室写入与模型压测操作需管理员或本地开发环境；请切换顶部「上下文洞察 / 单会话完整拆解」查看真实 <code className="font-mono">/api/ask</code> 上下文遥测。
+            </div>
+          )}
           <div className="flex items-center justify-between">
             <h2 className="font-semibold text-sm text-cyan-300">压缩会话配置</h2>
             <span className="text-[11px] px-2 py-0.5 rounded bg-slate-900 text-slate-300 border border-slate-700">

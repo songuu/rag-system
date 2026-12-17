@@ -135,6 +135,39 @@ export interface SessionListItem {
 
 const API_BASE = '/rag-api/context-management/compression';
 
+export async function readCompressionApiJson(res: Response): Promise<Record<string, unknown>> {
+  try {
+    const parsed: unknown = await res.json();
+    if (parsed && typeof parsed === 'object') return parsed as Record<string, unknown>;
+  } catch {
+    // Non-JSON responses (e.g. gateway 403/502 HTML) fall back to HTTP status messaging.
+  }
+  return {};
+}
+
+export function extractCompressionApiError(data: Record<string, unknown>, status: number): string {
+  const rawError = data.error;
+  if (typeof rawError === 'string' && rawError.trim()) return rawError;
+  if (rawError && typeof rawError === 'object') {
+    const code = (rawError as { code?: unknown }).code;
+    const message = (rawError as { message?: unknown }).message;
+    if (code === 'RAG_CAPABILITY_FORBIDDEN' || status === 403) {
+      return '当前为只读观测权限（viewer），写入/模拟操作仅限管理员或本地开发环境。';
+    }
+    if (code === 'RAG_AUTH_REQUIRED' || code === 'RAG_AUTH_INVALID' || status === 401) {
+      return '需要登录后才能访问上下文观测数据。';
+    }
+    if (typeof message === 'string' && message.trim()) return message;
+  }
+  if (status === 403) {
+    return '当前为生产只读观测模式，写入/模拟操作仅限管理员或本地开发环境。';
+  }
+  if (status === 401) {
+    return '需要登录后才能访问上下文观测数据。';
+  }
+  return `HTTP ${status}`;
+}
+
 const TOKEN_COLORS: Record<string, { label: string; color: string }> = {
   system_prompt: { label: '系统提示词', color: '#6366f1' },
   tool_definitions: { label: '工具定义', color: '#f59e0b' },
@@ -310,6 +343,7 @@ export function SessionContextDissector({
 }) {
   const [data, setData] = useState<SessionDissectionData | null>(null);
   const [sessionSource, setSessionSource] = useState<'ask_live' | 'compression_lab'>('compression_lab');
+  const [readOnlyMode, setReadOnlyMode] = useState(false);
   const [askMeta, setAskMeta] = useState<{
     route: string;
     requestCount: number;
@@ -361,16 +395,19 @@ export function SessionContextDissector({
     setNotFoundSession(null);
     return fetch(`${API_BASE}?action=session-dissection&sessionId=${encodeURIComponent(sid)}`)
       .then(async res => {
-        const json = await res.json();
+        const json = await readCompressionApiJson(res);
+        if (typeof json.readOnlyMode === 'boolean') setReadOnlyMode(json.readOnlyMode);
         if (res.status === 404 || json.code === 'SESSION_NOT_FOUND') {
           setData(null);
           setNotFoundSession(sid);
           return;
         }
-        if (!res.ok || !json.success) throw new Error(json.error || `HTTP ${res.status}`);
-        setData(json.dissection);
+        if (!res.ok || !json.success) {
+          throw new Error(extractCompressionApiError(json, res.status));
+        }
+        setData(json.dissection as SessionDissectionData);
         setSessionSource(json.source === 'ask_live' ? 'ask_live' : 'compression_lab');
-        setAskMeta(json.askMeta ?? null);
+        setAskMeta((json.askMeta as typeof askMeta) ?? null);
         setPinnedPointId(null);
         setDrillCategory(null);
       })
@@ -382,10 +419,10 @@ export function SessionContextDissector({
 
   useEffect(() => {
     if (!activeSessionId) return;
-    const handle = setTimeout(() => {
+    const handle = window.setTimeout(() => {
       void fetchDissection(activeSessionId);
     }, 0);
-    return () => clearTimeout(handle);
+    return () => window.clearTimeout(handle);
   }, [activeSessionId, fetchDissection]);
 
   if (!activeSessionId) {
@@ -535,9 +572,11 @@ export function SessionContextDissector({
           >
             {loading ? '刷新中...' : '↻ 刷新拆解'}
           </button>
-          {sessionSource === 'ask_live' ? (
+          {sessionSource === 'ask_live' || readOnlyMode ? (
             <span className="px-3 py-1.5 rounded-lg bg-emerald-500/10 border border-emerald-500/30 text-xs text-emerald-300">
-              👁 阶段 1 只读观测 · 不改写 /api/ask 生成
+              {readOnlyMode
+                ? '🔒 生产只读观测 · 仅采集结构与 Token 计数（原文已脱敏）'
+                : '👁 阶段 1 只读观测 · 不改写 /api/ask 生成'}
             </span>
           ) : (
             <button

@@ -4,9 +4,11 @@ import { ragAuthFetch as fetch } from '@/lib/security/auth-client';
 import { useCallback, useEffect, useState } from 'react';
 import {
   TelemetryDonutChart,
+  extractCompressionApiError,
   formatCost,
   formatDurationCompact,
   formatTokensCompact,
+  readCompressionApiJson,
   type BreakdownSliceUI,
   type SessionListItem,
 } from './SessionContextDissector';
@@ -94,6 +96,7 @@ export function ContextInsightsDashboard({
   const [heatmapMetric, setHeatmapMetric] = useState<'sessions' | 'tokens'>('tokens');
   const [report, setReport] = useState<InsightsReport | null>(null);
   const [sessions, setSessions] = useState<SessionListItem[]>([]);
+  const [readOnlyMode, setReadOnlyMode] = useState(false);
   const [seeding, setSeeding] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -111,11 +114,16 @@ export function ContextInsightsDashboard({
       if (nextDate) qs.set('date', nextDate);
       return fetch(`${API_BASE}?${qs.toString()}`)
         .then(async res => {
-          const data = await res.json();
-          if (!res.ok || !data.success) throw new Error(data.error || `HTTP ${res.status}`);
-          setReport(data.insights);
-          if (data.sourceCounts) setSourceCounts(data.sourceCounts);
-          const list: SessionListItem[] = data.sessions || [];
+          const data = await readCompressionApiJson(res);
+          if (typeof data.readOnlyMode === 'boolean') setReadOnlyMode(data.readOnlyMode);
+          if (!res.ok || !data.success) {
+            throw new Error(extractCompressionApiError(data, res.status));
+          }
+          setReport(data.insights as InsightsReport);
+          if (data.sourceCounts) {
+            setSourceCounts(data.sourceCounts as { all: number; ask: number; lab: number; askRequests: number });
+          }
+          const list: SessionListItem[] = Array.isArray(data.sessions) ? (data.sessions as SessionListItem[]) : [];
           setSessions(list);
           onSessionsLoaded(list);
           setError(null);
@@ -128,10 +136,10 @@ export function ContextInsightsDashboard({
   );
 
   useEffect(() => {
-    const timer = setTimeout(() => {
+    const timer = window.setTimeout(() => {
       void loadInsights(range, selectedDate, sourceFilter);
     }, 0);
-    return () => clearTimeout(timer);
+    return () => window.clearTimeout(timer);
   }, [range, selectedDate, sourceFilter, loadInsights]);
 
   const handleSeedDemo = async () => {
@@ -143,8 +151,10 @@ export function ContextInsightsDashboard({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ action: 'seed-insights-demo' }),
       });
-      const data = await res.json();
-      if (!res.ok || !data.success) throw new Error(data.error || `HTTP ${res.status}`);
+      const data = await readCompressionApiJson(res);
+      if (!res.ok || !data.success) {
+        throw new Error(extractCompressionApiError(data, res.status));
+      }
       setSelectedDate(null);
       setRange('30d');
       setSourceFilter('all');
@@ -181,13 +191,19 @@ export function ContextInsightsDashboard({
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-3">
           <h2 className="text-lg font-bold tracking-tight text-zinc-100">上下文洞察</h2>
-          <button
-            onClick={handleSeedDemo}
-            disabled={seeding}
-            className="px-3 py-1.5 rounded-lg bg-[#1c1d23] hover:bg-[#262730] border border-zinc-700/80 text-xs text-zinc-200 transition-colors disabled:opacity-50"
-          >
-            {seeding ? '⏳ 正在运行 4 组真实压测会话...' : '⚡ 生成多会话洞察样本'}
-          </button>
+          {readOnlyMode ? (
+            <span className="px-3 py-1.5 rounded-lg bg-emerald-500/10 border border-emerald-500/30 text-xs text-emerald-300">
+              🔒 生产只读观测 · 实时采集当前工作区 /api/ask 遥测
+            </span>
+          ) : (
+            <button
+              onClick={handleSeedDemo}
+              disabled={seeding}
+              className="px-3 py-1.5 rounded-lg bg-[#1c1d23] hover:bg-[#262730] border border-zinc-700/80 text-xs text-zinc-200 transition-colors disabled:opacity-50"
+            >
+              {seeding ? '⏳ 正在运行 4 组真实压测会话...' : '⚡ 生成多会话洞察样本'}
+            </button>
+          )}
           <button
             onClick={() => onCurrencyChange(currency === 'CNY' ? 'USD' : 'CNY')}
             className="px-3 py-1.5 rounded-lg bg-[#1c1d23] hover:bg-[#262730] border border-zinc-700/80 text-xs font-mono text-zinc-300"

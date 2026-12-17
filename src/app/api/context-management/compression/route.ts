@@ -1,7 +1,13 @@
 import { randomUUID } from 'node:crypto';
 import { NextResponse } from 'next/server';
-import { createLegacyRagRouteResponse } from '@/lib/security/legacy-route-policy';
+import {
+  canRagCapability,
+  RagSecurityError,
+  resolveRagSecurityContext,
+  type RagSecurityContext,
+} from '@/lib/security/request-context';
 import { loadEnvConfig } from '@/lib/model-config-env';
+import type { ObservedAskRecord } from '@/lib/rag/core/provider-usage-observer';
 import type {
   CompactionStrategy,
   CompressionModelTransport,
@@ -64,13 +70,51 @@ async function getLabRuntime(): Promise<{ mod: CompressionModule; state: LabRunt
   return { mod, state: globalRegistry.__ragContextCompressionLabV3! };
 }
 
-function defaultScope(conversationId: string): ConversationScope {
+function resolveLabScope(security: RagSecurityContext, conversationId: string): ConversationScope {
+  if (!security.enforceIsolation) {
+    return {
+      tenantId: 'local-dev',
+      corpusId: 'context-management-lab',
+      actorId: 'local-operator',
+      conversationId,
+    };
+  }
   return {
-    tenantId: 'local-dev',
-    corpusId: 'context-management-lab',
-    actorId: 'local-operator',
+    tenantId: security.tenantId,
+    corpusId: security.corpusId,
+    actorId: security.actorId,
     conversationId,
   };
+}
+
+function resolveLabScopeFilter(
+  security: RagSecurityContext,
+  includeAllActorsInCorpus: boolean
+): { tenantId: string; corpusId: string; actorId?: string } {
+  if (!security.enforceIsolation) {
+    return { tenantId: 'local-dev', corpusId: 'context-management-lab' };
+  }
+  return includeAllActorsInCorpus
+    ? { tenantId: security.tenantId, corpusId: security.corpusId }
+    : { tenantId: security.tenantId, corpusId: security.corpusId, actorId: security.actorId };
+}
+
+function sessionModeKey(scope: ConversationScope): string {
+  return `${scope.tenantId}:${scope.corpusId}:${scope.actorId}:${scope.conversationId}`;
+}
+
+function filterAskRecordsForSecurity(
+  security: RagSecurityContext,
+  records: ObservedAskRecord[]
+): ObservedAskRecord[] {
+  if (!security.enforceIsolation) return records;
+  return records.filter(
+    record => record.tenantId === security.tenantId && record.corpusId === security.corpusId
+  );
+}
+
+function noStoreJson(body: unknown, status = 200): Response {
+  return NextResponse.json(body, { status, headers: { 'cache-control': 'no-store' } });
 }
 
 function buildLiveTransport(
@@ -192,66 +236,74 @@ function requireConversationId(mod: CompressionModule, value: unknown): string {
 }
 
 function errorResponse(mod: CompressionModule | null, error: unknown): Response {
+  if (error instanceof RagSecurityError) {
+    return noStoreJson(error.toResponseBody(), error.status);
+  }
   if (mod && error instanceof mod.ContextCompressionError) {
     const err = error as ContextCompressionError;
-    return NextResponse.json(
-      { success: false, code: err.code, error: err.message },
-      { status: err.status }
-    );
+    return noStoreJson({ success: false, code: err.code, error: err.message }, err.status);
   }
-  return NextResponse.json(
+  return noStoreJson(
     {
       success: false,
       error: error instanceof Error ? error.message : '未知错误',
     },
-    { status: 500 }
+    500
   );
 }
 
 export async function GET(request: Request) {
-  const blocked = createLegacyRagRouteResponse();
-  if (blocked) return blocked;
-
   let mod: CompressionModule | null = null;
   try {
+    const security = await resolveRagSecurityContext(request, { capability: 'query' });
+    const canManageRuntime = canRagCapability(security, 'manage-runtime');
+    const readOnlyMode = !canManageRuntime;
+
     const runtimeCtx = await getLabRuntime();
     mod = runtimeCtx.mod;
     const { state } = runtimeCtx;
     const { searchParams } = new URL(request.url);
     const action = searchParams.get('action') ?? 'sessions';
     const sessionId = searchParams.get('sessionId');
+    const scopeFilter = resolveLabScopeFilter(security, canManageRuntime);
 
     switch (action) {
       case 'profiles': {
-        const env = loadEnvConfig();
-        return NextResponse.json({
+        const configuredProvider = canManageRuntime
+          ? (() => {
+              const env = loadEnvConfig();
+              return {
+                provider: env.MODEL_PROVIDER,
+                llmModel:
+                  env.MODEL_PROVIDER === 'ollama'
+                    ? env.OLLAMA_LLM_MODEL
+                    : env.MODEL_PROVIDER === 'custom'
+                    ? env.CUSTOM_LLM_MODEL || env.OPENAI_LLM_MODEL
+                    : env.MODEL_PROVIDER === 'openrouter'
+                    ? env.OPENROUTER_LLM_MODEL
+                    : env.OPENAI_LLM_MODEL,
+              };
+            })()
+          : undefined;
+        return noStoreJson({
           success: true,
           profiles: state.profiles.list(),
-          configuredProvider: {
-            provider: env.MODEL_PROVIDER,
-            llmModel:
-              env.MODEL_PROVIDER === 'ollama'
-                ? env.OLLAMA_LLM_MODEL
-                : env.MODEL_PROVIDER === 'custom'
-                ? env.CUSTOM_LLM_MODEL || env.OPENAI_LLM_MODEL
-                : env.MODEL_PROVIDER === 'openrouter'
-                ? env.OPENROUTER_LLM_MODEL
-                : env.OPENAI_LLM_MODEL,
-          },
+          ...(configuredProvider ? { configuredProvider } : {}),
+          readOnlyMode,
+          accessMode: security.accessMode,
           virtualClockOffsetSeconds: Math.round(state.virtualClockOffsetMs / 1000),
         });
       }
 
       case 'sessions': {
-        const sessions = await state.store.listSessions({
-          tenantId: 'local-dev',
-          corpusId: 'context-management-lab',
-        });
-        return NextResponse.json({
+        const sessions = await state.store.listSessions(scopeFilter);
+        return noStoreJson({
           success: true,
+          readOnlyMode,
+          accessMode: security.accessMode,
           sessions: sessions.map(s => ({
             ...s,
-            transportMode: state.sessionModes.get(s.scope.conversationId) ?? 'simulator',
+            transportMode: state.sessionModes.get(sessionModeKey(s.scope)) ?? 'simulator',
           })),
           count: sessions.length,
         });
@@ -259,38 +311,40 @@ export async function GET(request: Request) {
 
       case 'session': {
         if (!sessionId) {
-          return NextResponse.json(
+          return noStoreJson(
             { success: false, code: 'INVALID_SESSION_ID', error: '缺少 sessionId' },
-            { status: 400 }
+            400
           );
         }
         const validSessionId = requireConversationId(mod, sessionId);
+        const scope = resolveLabScope(security, validSessionId);
         const orchestrator = new mod.ContextCompressionOrchestrator({
           store: state.store,
           transport: state.simulator,
           profiles: state.profiles,
           now: () => Date.now() + state.virtualClockOffsetMs,
         });
-        const inspection = await orchestrator.getSessionInspection(defaultScope(validSessionId));
+        const inspection = await orchestrator.getSessionInspection(scope);
         if (!inspection) {
-          return NextResponse.json(
+          return noStoreJson(
             { success: false, code: 'SESSION_NOT_FOUND', error: '会话不存在' },
-            { status: 404 }
+            404
           );
         }
-        return NextResponse.json({
+        return noStoreJson({
           success: true,
           ...inspection,
-          transportMode: state.sessionModes.get(validSessionId) ?? 'simulator',
-          recentSimulatorCalls: state.simulator.recordedCalls.slice(-15),
+          readOnlyMode,
+          transportMode: state.sessionModes.get(sessionModeKey(scope)) ?? 'simulator',
+          recentSimulatorCalls: canManageRuntime ? state.simulator.recordedCalls.slice(-15) : [],
         });
       }
 
       case 'search-history': {
         if (!sessionId) {
-          return NextResponse.json(
+          return noStoreJson(
             { success: false, code: 'INVALID_SESSION_ID', error: '缺少 sessionId' },
-            { status: 400 }
+            400
           );
         }
         const validSessionId = requireConversationId(mod, sessionId);
@@ -299,12 +353,12 @@ export async function GET(request: Request) {
         const aroundSeqRaw = searchParams.get('aroundSeq');
         const aroundSeq = aroundSeqRaw ? Number.parseInt(aroundSeqRaw, 10) : undefined;
         const result = await state.store.searchHistory({
-          scope: defaultScope(validSessionId),
+          scope: resolveLabScope(security, validSessionId),
           query,
           limit: Number.isFinite(limit) ? limit : 5,
           ...(aroundSeq !== undefined && Number.isFinite(aroundSeq) ? { aroundSeq } : {}),
         });
-        return NextResponse.json({ success: true, result });
+        return noStoreJson({ success: true, result });
       }
 
       case 'insights': {
@@ -319,15 +373,16 @@ export async function GET(request: Request) {
             ? sourceParam
             : 'all';
         const selectedDate = searchParams.get('date') || null;
-        const scopeFilter = { tenantId: 'local-dev', corpusId: 'context-management-lab' };
-        const [{ listObservedAskTelemetry }, labSessions, labRequests, labEvents, labEpochs] = await Promise.all([
-          import('@/lib/rag/core/provider-usage-observer'),
-          state.store.listSessions(scopeFilter),
-          state.store.listAllRequestTelemetry(scopeFilter),
-          state.store.listAllContextEvents(scopeFilter),
-          state.store.listAllEpochs(scopeFilter),
-        ]);
-        const askRecords = listObservedAskTelemetry();
+        const [{ listObservedAskTelemetry }, labSessions, labRequests, labEvents, labEpochs] =
+          await Promise.all([
+            import('@/lib/rag/core/provider-usage-observer'),
+            state.store.listSessions(scopeFilter),
+            state.store.listAllRequestTelemetry(scopeFilter),
+            state.store.listAllContextEvents(scopeFilter),
+            state.store.listAllEpochs(scopeFilter),
+          ]);
+
+        const askRecords = filterAskRecordsForSecurity(security, listObservedAskTelemetry());
         const askDataset = mod.convertObservedAskRecordsToDataset(askRecords, state.profiles);
 
         const sessions =
@@ -377,13 +432,16 @@ export async function GET(request: Request) {
             ? labSessions.map(s => ({
                 ...s,
                 source: 'compression_lab' as const,
-                transportMode: state.sessionModes.get(s.scope.conversationId) ?? 'simulator',
+                transportMode: state.sessionModes.get(sessionModeKey(s.scope)) ?? 'simulator',
               }))
             : []),
         ].sort((a, b) => b.updatedAt - a.updatedAt);
 
-        return NextResponse.json({
+        return noStoreJson({
           success: true,
+          readOnlyMode,
+          accessMode: security.accessMode,
+          localDevDetailCapture: !security.enforceIsolation,
           source,
           sourceCounts: {
             all: askDataset.sessions.length + labSessions.length,
@@ -398,37 +456,42 @@ export async function GET(request: Request) {
 
       case 'session-dissection': {
         if (!sessionId) {
-          return NextResponse.json(
+          return noStoreJson(
             { success: false, code: 'INVALID_SESSION_ID', error: '缺少 sessionId' },
-            { status: 400 }
+            400
           );
         }
         const validSessionId = requireConversationId(mod, sessionId);
-        const scope = defaultScope(validSessionId);
+        const scope = resolveLabScope(security, validSessionId);
         const session = await state.store.getSession(scope);
         if (!session) {
           const { listObservedAskTelemetry, getLocalDevAskInspectionDetails } = await import(
             '@/lib/rag/core/provider-usage-observer'
           );
-          const askRecords = listObservedAskTelemetry();
+          const askRecords = filterAskRecordsForSecurity(security, listObservedAskTelemetry());
           const askDissection = mod.buildObservedAskSessionDissection(
             validSessionId,
             askRecords,
             state.profiles,
-            { getRecordDetails: getLocalDevAskInspectionDetails }
+            !security.enforceIsolation
+              ? { getRecordDetails: getLocalDevAskInspectionDetails }
+              : undefined
           );
           if (askDissection) {
             const askDataset = mod.convertObservedAskRecordsToDataset(askRecords, state.profiles);
-            return NextResponse.json({
+            return noStoreJson({
               success: true,
+              readOnlyMode,
+              accessMode: security.accessMode,
+              localDevDetailCapture: !security.enforceIsolation,
               source: 'ask_live',
               askMeta: askDataset.sessionMetaById.get(validSessionId),
               dissection: askDissection,
             });
           }
-          return NextResponse.json(
-            { success: false, code: 'SESSION_NOT_FOUND', error: '会话不存在' },
-            { status: 404 }
+          return noStoreJson(
+            { success: false, code: 'SESSION_NOT_FOUND', error: '会话不存在', readOnlyMode },
+            404
           );
         }
         const profile = state.profiles.resolve({
@@ -454,15 +517,18 @@ export async function GET(request: Request) {
           epochs,
           triggerThresholdTokens: threshold.triggerThresholdTokens,
         });
-        return NextResponse.json({
+        return noStoreJson({
           success: true,
+          readOnlyMode,
+          accessMode: security.accessMode,
+          localDevDetailCapture: !security.enforceIsolation,
           source: 'compression_lab',
           dissection,
         });
       }
 
       default:
-        return NextResponse.json({ success: false, error: '未知操作' }, { status: 400 });
+        return noStoreJson({ success: false, error: '未知操作' }, 400);
     }
   } catch (error) {
     return errorResponse(mod, error);
@@ -470,11 +536,9 @@ export async function GET(request: Request) {
 }
 
 export async function POST(request: Request) {
-  const blocked = createLegacyRagRouteResponse();
-  if (blocked) return blocked;
-
   let mod: CompressionModule | null = null;
   try {
+    const security = await resolveRagSecurityContext(request, { capability: 'manage-runtime' });
     const body = (await request.json()) as Record<string, unknown>;
     const action = typeof body.action === 'string' ? body.action : '';
     const runtimeCtx = await getLabRuntime();
@@ -524,8 +588,9 @@ export async function POST(request: Request) {
           now: nowFn,
         });
 
+        const scope = resolveLabScope(security, sessionId);
         const created = await orchestrator.createSession({
-          scope: defaultScope(sessionId),
+          scope,
           profileId,
           provider: transportMode === 'live' ? env.MODEL_PROVIDER : undefined,
           modelName: transportMode === 'live' ? liveModelName : undefined,
@@ -536,8 +601,8 @@ export async function POST(request: Request) {
           overrides,
         });
 
-        state.sessionModes.set(sessionId, transportMode);
-        const inspection = await orchestrator.getSessionInspection(defaultScope(sessionId));
+        state.sessionModes.set(sessionModeKey(scope), transportMode);
+        const inspection = await orchestrator.getSessionInspection(scope);
 
         return NextResponse.json({
           success: true,
@@ -554,7 +619,7 @@ export async function POST(request: Request) {
           return NextResponse.json({ success: false, error: '缺少 question' }, { status: 400 });
         }
 
-        const scope = defaultScope(sessionId);
+        const scope = resolveLabScope(security, sessionId);
         const existing = await state.store.getSession(scope);
         if (!existing) {
           return NextResponse.json(
@@ -566,7 +631,7 @@ export async function POST(request: Request) {
         const mode: 'simulator' | 'live' =
           body.transportMode === 'live' || body.transportMode === 'simulator'
             ? body.transportMode
-            : state.sessionModes.get(sessionId) ?? 'simulator';
+            : state.sessionModes.get(sessionModeKey(scope)) ?? 'simulator';
         const profile = state.profiles.resolve({
           profileId: existing.profileId,
           provider: existing.modelProvider,
@@ -613,7 +678,7 @@ export async function POST(request: Request) {
 
       case 'compact': {
         const sessionId = requireConversationId(mod, body.sessionId);
-        const scope = defaultScope(sessionId);
+        const scope = resolveLabScope(security, sessionId);
         const existing = await state.store.getSession(scope);
         if (!existing) {
           return NextResponse.json(
@@ -633,7 +698,7 @@ export async function POST(request: Request) {
         const mode: 'simulator' | 'live' =
           body.transportMode === 'live' || body.transportMode === 'simulator'
             ? body.transportMode
-            : state.sessionModes.get(sessionId) ?? 'simulator';
+            : state.sessionModes.get(sessionModeKey(scope)) ?? 'simulator';
         const profile = state.profiles.resolve({
           profileId: existing.profileId,
           provider: existing.modelProvider,
@@ -750,7 +815,7 @@ export async function POST(request: Request) {
             profiles: state.profiles,
             now: () => simClock,
           });
-          const scope = defaultScope(sid);
+          const scope = resolveLabScope(security, sid);
           await orch.createSession({
             scope,
             profileId: 'deepseek-chat-1m',
@@ -812,7 +877,7 @@ export async function POST(request: Request) {
             profiles: state.profiles,
             now: () => simClock,
           });
-          const scope = defaultScope(sid);
+          const scope = resolveLabScope(security, sid);
           await orch.createSession({ scope, profileId: 'lab-compact-4k' });
           state.sessionModes.set(sid, 'simulator');
           for (let i = 1; i <= 4; i += 1) {
@@ -839,7 +904,7 @@ export async function POST(request: Request) {
             profiles: state.profiles,
             now: () => simClock,
           });
-          const scope = defaultScope(sid);
+          const scope = resolveLabScope(security, sid);
           await orch.createSession({ scope, profileId: 'openai-responses-codex' });
           state.sessionModes.set(sid, 'simulator');
           for (let i = 1; i <= 3; i += 1) {
@@ -863,7 +928,7 @@ export async function POST(request: Request) {
             profiles: state.profiles,
             now: () => simClock,
           });
-          const scope = defaultScope(sid);
+          const scope = resolveLabScope(security, sid);
           await orch.createSession({
             scope,
             profileId: 'openai-compat-256k',
@@ -903,7 +968,7 @@ export async function POST(request: Request) {
           createdIds.push(sid);
         }
 
-        const scopeFilter = { tenantId: 'local-dev', corpusId: 'context-management-lab' };
+        const scopeFilter = resolveLabScopeFilter(security, true);
         const [sessions, requests, events, epochs] = await Promise.all([
           state.store.listSessions(scopeFilter),
           state.store.listAllRequestTelemetry(scopeFilter),
@@ -918,26 +983,27 @@ export async function POST(request: Request) {
           range: '30d',
           now: baseNow,
         });
-        return NextResponse.json({
+        return noStoreJson({
           success: true,
           createdSessionIds: createdIds,
           insights,
           sessions: sessions.map(s => ({
             ...s,
-            transportMode: state.sessionModes.get(s.scope.conversationId) ?? 'simulator',
+            transportMode: state.sessionModes.get(sessionModeKey(s.scope)) ?? 'simulator',
           })),
         });
       }
 
       case 'delete-session': {
         const sessionId = requireConversationId(mod, body.sessionId);
-        const deleted = await state.store.deleteSession(defaultScope(sessionId));
-        state.sessionModes.delete(sessionId);
-        return NextResponse.json({ success: deleted });
+        const scope = resolveLabScope(security, sessionId);
+        const deleted = await state.store.deleteSession(scope);
+        state.sessionModes.delete(sessionModeKey(scope));
+        return noStoreJson({ success: deleted });
       }
 
       default:
-        return NextResponse.json({ success: false, error: '未知操作' }, { status: 400 });
+        return noStoreJson({ success: false, error: '未知操作' }, 400);
     }
   } catch (error) {
     return errorResponse(mod, error);
@@ -945,19 +1011,18 @@ export async function POST(request: Request) {
 }
 
 export async function DELETE(request: Request) {
-  const blocked = createLegacyRagRouteResponse();
-  if (blocked) return blocked;
-
   let mod: CompressionModule | null = null;
   try {
+    const security = await resolveRagSecurityContext(request, { capability: 'manage-runtime' });
     const runtimeCtx = await getLabRuntime();
     mod = runtimeCtx.mod;
     const { state } = runtimeCtx;
     const { searchParams } = new URL(request.url);
     const sessionId = requireConversationId(mod, searchParams.get('sessionId'));
-    const deleted = await state.store.deleteSession(defaultScope(sessionId));
-    state.sessionModes.delete(sessionId);
-    return NextResponse.json({ success: deleted });
+    const scope = resolveLabScope(security, sessionId);
+    const deleted = await state.store.deleteSession(scope);
+    state.sessionModes.delete(sessionModeKey(scope));
+    return noStoreJson({ success: deleted });
   } catch (error) {
     return errorResponse(mod, error);
   }
